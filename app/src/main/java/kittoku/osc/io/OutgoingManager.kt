@@ -71,7 +71,7 @@ internal class OutgoingManager(private val bridge: SharedBridge) {
         if (version == 4 && !bridge.PPP_IPv4_ENABLED) return false
         if (version == 6 && !bridge.PPP_IPv6_ENABLED) return false
 
-        val prefix = SstpWire.ipPrefix(version, packet.remaining())
+        val prefix = SstpWire.packetPrefix(version, packet.remaining())
         if (prefix == 0L) {
             bridge.controlMailbox.send(ControlMessage(Where.OUTGOING, Result.ERR_UNKNOWN_TYPE))
             return false

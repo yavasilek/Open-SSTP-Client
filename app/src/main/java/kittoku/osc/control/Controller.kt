@@ -35,6 +35,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 
 
 internal class Controller(internal val bridge: SharedBridge) {
@@ -56,6 +57,9 @@ internal class Controller(internal val bridge: SharedBridge) {
 
     private val mutex = Mutex()
 
+    @Volatile
+    private var stage = Where.SSL
+
     private val isReconnectionEnabled = getBooleanPrefValue(OscPrefKey.RECONNECTION_ENABLED, bridge.prefs)
     private val isReconnectionAvailable: Boolean
         get() = getIntPrefValue(OscPrefKey.RECONNECTION_LIFE, bridge.prefs) > 0
@@ -63,9 +67,12 @@ internal class Controller(internal val bridge: SharedBridge) {
     private fun attachHandler() {
         bridge.handler = CoroutineExceptionHandler { _, throwable ->
             kill(isReconnectionEnabled) {
-                val header = "OSC: ERR_UNEXPECTED"
-                bridge.service.logWriter?.report(header + "\n" + throwable.stackTraceToString())
+                // Exception messages may contain server names, account names or file paths.
+                val causes = generateSequence(throwable) { it.cause }.take(4)
+                    .map { it.javaClass.simpleName }.distinct().joinToString(" / ")
+                val header = "${stage.name}: $causes"
                 bridge.service.notifyError(header)
+                bridge.service.logWriter?.report(header + "\n" + throwable.stackTraceToString())
             }
         }
     }
@@ -111,6 +118,7 @@ internal class Controller(internal val bridge: SharedBridge) {
 
 
             LCPClient(bridge).also {
+                lcpClient = it
                 incomingManager!!.registerMailbox(it)
                 it.launchJobNegotiation()
 
@@ -125,6 +133,7 @@ internal class Controller(internal val bridge: SharedBridge) {
             val authTimeout = getIntPrefValue(OscPrefKey.PPP_AUTH_TIMEOUT, bridge.prefs) * 1000L
             when (bridge.currentAuth) {
                 AUTH_PROTOCOl_PAP -> PAPClient(bridge).also {
+                    papClient = it
                     incomingManager!!.registerMailbox(it)
                     it.launchJobAuth()
 
@@ -159,11 +168,13 @@ internal class Controller(internal val bridge: SharedBridge) {
             }
 
 
+            stage = Where.SSTP_CONTROL
             sstpClient!!.sendCallConnected()
 
 
             if (bridge.PPP_IPv4_ENABLED) {
                 IpcpClient(bridge).also {
+                    ipcpClient = it
                     incomingManager!!.registerMailbox(it)
                     it.launchJobNegotiation()
 
@@ -178,6 +189,7 @@ internal class Controller(internal val bridge: SharedBridge) {
 
             if (bridge.PPP_IPv6_ENABLED) {
                 Ipv6cpClient(bridge).also {
+                    ipv6cpClient = it
                     incomingManager!!.registerMailbox(it)
                     it.launchJobNegotiation()
 
@@ -190,6 +202,7 @@ internal class Controller(internal val bridge: SharedBridge) {
             }
 
 
+            stage = Where.IP
             bridge.ipTerminal!!.initialize()
             if (!expectProceeded(Where.IP, null)) {
                 return@launch
@@ -214,6 +227,7 @@ internal class Controller(internal val bridge: SharedBridge) {
     }
 
     private suspend fun expectProceeded(where: Where, timeout: Long?): Boolean {
+        stage = where
         val received = if (timeout != null) {
             withTimeoutOrNull(timeout) {
                 bridge.controlMailbox.receive()
@@ -237,37 +251,45 @@ internal class Controller(internal val bridge: SharedBridge) {
         kill(isReconnectionEnabled) {
             sstpClient?.sendLastPacket(lastPacketType)
 
-            val header = "${received.from.name}: ${received.result.name}"
+            val header = when (received.result) {
+                Result.ERR_DIRECTORY_ACCESS -> "CERT: Select the trusted certificates folder again in Advanced settings."
+                Result.ERR_VPN_PERMISSION -> "VPN: Open the app and grant VPN permission again."
+                else -> "${received.from.name}: ${received.result.name}"
+            }
             var log = header
             if (received.supplement != null) {
                 log += "\n${received.supplement}"
             }
 
-            bridge.service.logWriter?.report(log)
             bridge.service.notifyError(header)
+            bridge.service.logWriter?.report(log)
         }
 
         return false
     }
 
-    internal fun disconnect() { // use if the user want to normally disconnect
+    internal fun disconnect(): Boolean =
         kill(false) {
             sstpClient?.sendLastPacket(SSTP_MESSAGE_TYPE_CALL_DISCONNECT)
         }
-    }
 
-    internal fun kill(isReconnectionRequested: Boolean, cleanup: (suspend () -> Unit)?) {
-        if (!mutex.tryLock()) return
+    private fun kill(isReconnectionRequested: Boolean, cleanup: suspend () -> Unit): Boolean {
+        if (!mutex.tryLock()) return false
 
         bridge.service.scope.launch {
             observer?.close()
+            observer = null
 
             jobMain?.cancel()
             cancelClients()
 
-            cleanup?.invoke()
-
-            closeTerminals()
+            try {
+                cleanup()
+            } catch (_: IOException) {
+                // A failed log write must not keep the VPN alive.
+            } finally {
+                closeTerminals()
+            }
 
             if (isReconnectionRequested && isReconnectionAvailable) {
                 bridge.service.launchJobReconnect()
@@ -275,6 +297,13 @@ internal class Controller(internal val bridge: SharedBridge) {
                 bridge.service.close()
             }
         }
+        return true
+    }
+
+    internal fun onServiceDestroyed() {
+        // Android can revoke VPN consent without sending a disconnect command.
+        observer?.close()
+        closeTerminals()
     }
 
     private fun cancelClients() {
@@ -291,7 +320,7 @@ internal class Controller(internal val bridge: SharedBridge) {
     }
 
     private fun closeTerminals() {
-        bridge.sslTerminal?.close()
-        bridge.ipTerminal?.close()
+        try { bridge.sslTerminal?.close() } catch (_: IOException) { }
+        try { bridge.ipTerminal?.close() } catch (_: IOException) { }
     }
 }

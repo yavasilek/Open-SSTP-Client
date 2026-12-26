@@ -133,7 +133,7 @@ internal class IncomingManager(internal val bridge: SharedBridge) {
                     continue
                 }
 
-                val size = SstpWire.incomingLength(buffer.getInt(buffer.position()))
+                val size = SstpWire.packetLength(buffer.getInt(buffer.position()))
                 when (size) {
                     in 8..bufferSize -> { }
 

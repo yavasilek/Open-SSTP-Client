@@ -80,10 +80,14 @@ internal class IPTerminal(private val bridge: SharedBridge) {
         bridge.builder.setMtu(bridge.PPP_MTU)
         bridge.builder.setBlocking(true)
 
-        fd = bridge.builder.establish()!!.also {
-            inputStream = FileInputStream(it.fileDescriptor)
-            outputStream = FileOutputStream(it.fileDescriptor)
+        val tunnel = bridge.builder.establish()
+        if (tunnel == null) {
+            bridge.controlMailbox.send(ControlMessage(Where.IP, Result.ERR_VPN_PERMISSION))
+            return
         }
+        fd = tunnel
+        inputStream = FileInputStream(tunnel.fileDescriptor)
+        outputStream = FileOutputStream(tunnel.fileDescriptor)
 
         bridge.controlMailbox.send(ControlMessage(Where.IP, Result.PROCEEDED))
     }
@@ -121,8 +125,9 @@ internal class IPTerminal(private val bridge: SharedBridge) {
     }
 
     private suspend fun addCustomRoutes(): Boolean {
-        getStringPrefValue(OscPrefKey.ROUTE_CUSTOM_ROUTES, bridge.prefs).split("\n").filter { it.isNotEmpty() }.forEach {
-            val parsed = it.split("/")
+        getStringPrefValue(OscPrefKey.ROUTE_CUSTOM_ROUTES, bridge.prefs).lineSequence().forEach { line ->
+            if (line.isBlank()) return@forEach
+            val parsed = line.trim().split("/")
             if (parsed.size != 2) {
                 bridge.controlMailbox.send(ControlMessage(Where.ROUTE, Result.ERR_PARSING_FAILED))
                 return false

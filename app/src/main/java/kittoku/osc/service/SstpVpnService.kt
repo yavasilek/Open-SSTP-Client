@@ -28,6 +28,7 @@ import kittoku.osc.preference.accessor.getURIPrefValue
 import kittoku.osc.preference.accessor.resetReconnectionLife
 import kittoku.osc.preference.accessor.setBooleanPrefValue
 import kittoku.osc.preference.accessor.setIntPrefValue
+import kittoku.osc.preference.accessor.setStringPrefValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,12 +104,20 @@ internal class SstpVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return when (intent?.action) {
             ACTION_VPN_CONNECT -> {
-                controller?.kill(false, null)
+                if (controller != null) return START_STICKY
 
                 beForegrounded()
+                cancelNotification(NOTIFICATION_ERROR_ID)
+                setStringPrefValue("", OscPrefKey.HOME_STATUS, prefs)
                 resetReconnectionLife(prefs)
                 if (getBooleanPrefValue(OscPrefKey.LOG_DO_SAVE_LOG, prefs)) {
-                    prepareLogWriter()
+                    try {
+                        prepareLogWriter()
+                    } catch (_: SecurityException) {
+                        notifyError("LOG: Select the log folder again in Advanced settings.")
+                    } catch (_: IOException) {
+                        notifyError("LOG: Cannot open the log file.")
+                    }
                 }
 
                 logWriter?.write("Establish VPN connection")
@@ -122,10 +132,8 @@ internal class SstpVpnService : VpnService() {
                 // ensure that reconnection has been completely canceled or done
                 runBlocking { jobReconnect?.cancelAndJoin() }
 
-                controller?.disconnect()
-                controller = null
-
-                close()
+                // Let the controller finish closing the tunnel before stopping its scope.
+                if (controller?.disconnect() != true) close()
 
                 START_NOT_STICKY
             }
@@ -235,6 +243,7 @@ internal class SstpVpnService : VpnService() {
     }
 
     internal fun notifyError(message: String) {
+        setStringPrefValue(message, OscPrefKey.HOME_STATUS, prefs)
         notifyMessage(message, NOTIFICATION_ERROR_ID, NOTIFICATION_ERROR_CHANNEL)
     }
 
@@ -258,16 +267,20 @@ internal class SstpVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        logWriter?.write("Terminate VPN connection")
-        logWriter?.close()
-        logWriter = null
-
-        controller?.kill(false, null)
+        scope.cancel()
+        controller?.onServiceDestroyed()
         controller = null
 
-        scope.cancel()
+        try {
+            logWriter?.write("Terminate VPN connection")
+            logWriter?.close()
+        } catch (_: IOException) {
+            // The user may have revoked storage access during this session.
+        }
+        logWriter = null
 
         setRootState(false)
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        super.onDestroy()
     }
 }

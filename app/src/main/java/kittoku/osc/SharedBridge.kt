@@ -63,6 +63,8 @@ internal enum class Result {
     ERR_UNEXPECTED_MESSAGE, // the data can be parsed, but it's received in the wrong time
     ERR_PARSING_FAILED,
     ERR_VERIFICATION_FAILED,
+    ERR_DIRECTORY_ACCESS,
+    ERR_VPN_PERMISSION,
 
     // for SSTP
     ERR_NEGATIVE_ACKNOWLEDGED,

@@ -19,3 +19,12 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# AndroidX inflates these preferences by their fully qualified XML names.
+-keep class kittoku.osc.preference.custom.** extends androidx.preference.Preference {
+    public <init>(android.content.Context, android.util.AttributeSet);
+}
+
+# Profile files and Android preferences use the enum names as keys.
+-keep enum kittoku.osc.preference.OscPrefKey { *; }
+-keep class kittoku.osc.io.SstpWire { native <methods>; }

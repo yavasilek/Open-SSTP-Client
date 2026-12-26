@@ -1,7 +1,6 @@
 package kittoku.osc.unit.ppp.auth
 
 import kittoku.osc.debug.ParsingDataUnitException
-import kittoku.osc.debug.assertAlways
 import kittoku.osc.extension.toIntAsUByte
 import kittoku.osc.unit.ppp.Frame
 import kittoku.osc.unit.ppp.PPP_PROTOCOL_PAP
@@ -53,11 +52,11 @@ internal abstract class PAPAuthenticateAcknowledgement : PAPFrame() {
     override fun read(buffer: ByteBuffer) {
         readHeader(buffer)
 
-        when (val remaining = length - headerSize) {
+        when (val remaining = givenLength - headerSize) {
             0 -> {}
             in 1..Int.MAX_VALUE -> {
                 val messageLength = buffer.get().toIntAsUByte()
-                assertAlways(messageLength == remaining - 1)
+                if (messageLength != remaining - 1) throw ParsingDataUnitException()
                 message = ByteArray(messageLength).also { buffer.get(it) }
             }
 

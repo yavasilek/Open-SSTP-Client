@@ -1,17 +1,11 @@
 package kittoku.osc.preference
 
 import android.content.SharedPreferences
-import kittoku.osc.extension.toUri
 import kittoku.osc.preference.accessor.getBooleanPrefValue
 import kittoku.osc.preference.accessor.getIntPrefValue
 import kittoku.osc.preference.accessor.getSetPrefValue
 import kittoku.osc.preference.accessor.getStringPrefValue
 import kittoku.osc.preference.accessor.getURIPrefValue
-import kittoku.osc.preference.accessor.setBooleanPrefValue
-import kittoku.osc.preference.accessor.setIntPrefValue
-import kittoku.osc.preference.accessor.setSetPrefValue
-import kittoku.osc.preference.accessor.setStringPrefValue
-import kittoku.osc.preference.accessor.setURIPrefValue
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -67,38 +61,40 @@ internal fun serializeProfile(prefs: SharedPreferences): String {
 
 internal fun deserializeProfile(serialized: String): Profile? {
     return try {
-        Json.decodeFromString<Profile>(serialized)
+        Json.decodeFromString<Profile>(serialized.removePrefix("\uFEFF"))
     } catch (_: SerializationException) {
         null
     }
 }
 
 internal fun importProfile(profile: Profile?, prefs: SharedPreferences) {
+    // Publish a complete profile in one operation, including to the VPN tile.
+    val editor = prefs.edit()
     DEFAULT_BOOLEAN_MAP.keys.filter { it !in EXCLUDED_BOOLEAN_PREFERENCES }.forEach {
         val value = profile?.booleanSetting[it.name] ?: DEFAULT_BOOLEAN_MAP.getValue(it)
-        setBooleanPrefValue(value, it, prefs)
+        editor.putBoolean(it.name, value)
     }
 
     DEFAULT_INT_MAP.keys.forEach {
         val value = profile?.intSetting[it.name] ?: DEFAULT_INT_MAP.getValue(it)
-        setIntPrefValue(value, it, prefs)
+        editor.putString(it.name, value.toString())
     }
 
     DEFAULT_STRING_MAP.keys.filter { it !in EXCLUDED_STRING_PREFERENCES }.forEach {
         val value = profile?.stringSetting[it.name] ?: DEFAULT_STRING_MAP.getValue(it)
-        setStringPrefValue(value, it, prefs)
+        editor.putString(it.name, value)
     }
 
     DEFAULT_SET_MAP.keys.forEach {
         val value = profile?.setSetting[it.name] ?: DEFAULT_SET_MAP.getValue(it)
 
-        setSetPrefValue(value, it, prefs)
+        editor.putStringSet(it.name, value)
     }
 
     DEFAULT_URI_MAP.keys.forEach {
-        val value = profile?.uriSetting[it.name]?.toUri() ?: DEFAULT_URI_MAP.getValue(it)
-        setURIPrefValue(value, it, prefs)
+        editor.putString(it.name, profile?.uriSetting[it.name].orEmpty())
     }
+    editor.apply()
 }
 
 internal fun summarizeProfile(profile: Profile): String {

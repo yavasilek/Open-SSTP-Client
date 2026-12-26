@@ -1,4 +1,18 @@
-use std::ffi::c_void;
+#![cfg_attr(target_os = "android", no_std)]
+
+use core::ffi::c_void;
+
+// The two JNI functions use only checked integer operations. Avoid linking
+// the entire Rust runtime into each Android ABI for the panic path.
+#[cfg(target_os = "android")]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    extern "C" {
+        fn abort() -> !;
+    }
+    // SAFETY: Android's libc provides abort(), which takes no arguments.
+    unsafe { abort() }
+}
 
 const SSTP_DATA: u16 = 0x1000;
 const SSTP_CONTROL: u16 = 0x1001;

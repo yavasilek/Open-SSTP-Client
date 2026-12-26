@@ -16,9 +16,6 @@ import kittoku.osc.activity.BlankActivity
 import kittoku.osc.activity.EXTRA_KEY_CERT
 import kittoku.osc.activity.EXTRA_KEY_FILENAME
 import kittoku.osc.activity.EXTRA_KEY_TYPE
-import kittoku.osc.extension.capacityAfterLimit
-import kittoku.osc.extension.slide
-import kittoku.osc.extension.toIntAsUByte
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.accessor.getBooleanPrefValue
 import kittoku.osc.preference.accessor.getIntPrefValue
@@ -31,10 +28,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.yield
 import java.io.BufferedInputStream
+import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
@@ -47,9 +45,9 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLEngine
-import javax.net.ssl.SSLEngineResult
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSession
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 
@@ -62,18 +60,15 @@ internal const val SSL_REQUEST_INTERVAL = 10_000L
 internal class SSLTerminal(private val bridge: SharedBridge) {
     private val mutex = Mutex()
 
-    private var socket: Socket? = null
+    private val socket = Socket()
     private lateinit var socketInputStream: InputStream
     private lateinit var socketOutputStream: OutputStream
-    private lateinit var inboundBuffer: ByteBuffer
-    private lateinit var outboundBuffer: ByteBuffer
-
-    private lateinit var engine: SSLEngine
+    private lateinit var tlsSocket: SSLSocket
 
     private var jobInitialize: Job? = null
 
     private val doUseProxy = getBooleanPrefValue(OscPrefKey.PROXY_DO_USE_PROXY, bridge.prefs)
-    private val sslHostname = getStringPrefValue(OscPrefKey.HOME_HOSTNAME, bridge.prefs)
+    private val sslHostname = getStringPrefValue(OscPrefKey.HOME_HOSTNAME, bridge.prefs).trim()
     private val sslPort = getIntPrefValue(OscPrefKey.SSL_PORT, bridge.prefs)
     private val selectedVersion = getStringPrefValue(OscPrefKey.SSL_VERSION, bridge.prefs)
     private val enabledSuites = getSetPrefValue(OscPrefKey.SSL_SUITES, bridge.prefs)
@@ -89,10 +84,12 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
     }
 
     private suspend fun createTrustManagers(): Array<TrustManager>? {
-        val document = DocumentFile.fromTreeUri(
-            bridge.service,
-            getURIPrefValue(OscPrefKey.SSL_CERT_DIR, bridge.prefs)!!
-        )!!
+        val uri = getURIPrefValue(OscPrefKey.SSL_CERT_DIR, bridge.prefs)
+        val document = uri?.let { DocumentFile.fromTreeUri(bridge.service, it) }
+        if (document == null || !document.canRead()) {
+            bridge.controlMailbox.send(ControlMessage(Where.CERT, Result.ERR_DIRECTORY_ACCESS))
+            return null
+        }
 
         val certFactory = CertificateFactory.getInstance("X.509")
         val keyStore = KeyStore.getDefaultType().let {
@@ -102,11 +99,13 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
 
         for (file in document.listFiles()) {
             if (file.isFile) {
-                val stream = BufferedInputStream(bridge.service.contentResolver.openInputStream(file.uri))
-                val ca: X509Certificate
-
-                try {
-                    ca = certFactory.generateCertificate(stream) as X509Certificate
+                val stream = bridge.service.contentResolver.openInputStream(file.uri)
+                if (stream == null) {
+                    bridge.controlMailbox.send(ControlMessage(Where.CERT, Result.ERR_DIRECTORY_ACCESS))
+                    return null
+                }
+                val ca = try {
+                    stream.buffered().use { certFactory.generateCertificate(it) as X509Certificate }
                 } catch (e: CertificateException) {
                     bridge.controlMailbox.send(ControlMessage(Where.CERT, Result.ERR_PARSING_FAILED, generateParsingCertLog(file.name, e)))
 
@@ -114,8 +113,12 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
                 }
 
                 keyStore.setCertificateEntry(file.name, ca)
-                stream.close()
             }
+        }
+
+        if (keyStore.size() == 0) {
+            bridge.controlMailbox.send(ControlMessage(Where.CERT, Result.ERR_DIRECTORY_ACCESS))
+            return null
         }
 
         val tmFactory = TrustManagerFactory.getDefaultAlgorithm().let {
@@ -137,98 +140,59 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
             SSLContext.getDefault()
         }
 
-        engine = sslContext.createSSLEngine(sslHostname, sslPort)
-        engine.useClientMode = true
+        val host = if (doUseProxy) getStringPrefValue(OscPrefKey.PROXY_HOSTNAME, bridge.prefs).trim() else sslHostname
+        val port = if (doUseProxy) getIntPrefValue(OscPrefKey.PROXY_PORT, bridge.prefs) else sslPort
+        socket.connect(InetSocketAddress(host, port), SSL_REQUEST_INTERVAL.toInt())
+        if (!bridge.service.protect(socket)) {
+            bridge.controlMailbox.send(ControlMessage(Where.IP, Result.ERR_VPN_PERMISSION))
+            return false
+        }
+        socket.soTimeout = SSL_REQUEST_INTERVAL.toInt()
+        if (doUseProxy && !establishProxy()) return false
+
+        tlsSocket = sslContext.socketFactory.createSocket(socket, sslHostname, sslPort, true) as SSLSocket
+        tlsSocket.useClientMode = true
 
         if (selectedVersion != "DEFAULT") {
-            engine.enabledProtocols = arrayOf(selectedVersion)
+            tlsSocket.enabledProtocols = arrayOf(selectedVersion)
         }
 
         if (getBooleanPrefValue(OscPrefKey.SSL_DO_SELECT_SUITES, bridge.prefs)) {
-            val sortedSuites = engine.supportedCipherSuites.filter {
-                enabledSuites.contains(it)
+            val suites = tlsSocket.supportedCipherSuites.filter { it in enabledSuites }
+            if (suites.isEmpty()) {
+                bridge.controlMailbox.send(ControlMessage(Where.SSL, Result.ERR_OPTION_REJECTED))
+                return false
             }
-
-            engine.enabledCipherSuites = sortedSuites.toTypedArray()
+            tlsSocket.enabledCipherSuites = suites.toTypedArray()
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && getBooleanPrefValue(OscPrefKey.SSL_DO_USE_CUSTOM_SNI, bridge.prefs)) {
-            engine.sslParameters = engine.sslParameters.also {
+            tlsSocket.sslParameters = tlsSocket.sslParameters.also {
                 it.serverNames = listOf(SNIHostName(getStringPrefValue(OscPrefKey.SSL_CUSTOM_SNI, bridge.prefs)))
             }
         }
 
-        val socketHostname = if (doUseProxy) getStringPrefValue(OscPrefKey.PROXY_HOSTNAME, bridge.prefs) else sslHostname
-        val socketPort = if (doUseProxy) getIntPrefValue(OscPrefKey.PROXY_PORT, bridge.prefs) else sslPort
-        socket = Socket(socketHostname, socketPort).also {
-            socketInputStream = it.getInputStream()
-            socketOutputStream = it.getOutputStream()
-        }
-
-        if (doUseProxy) {
-            if (!establishProxy()) {
-                return false
-            }
-        }
-
-        inboundBuffer = ByteBuffer.allocate(engine.session.packetBufferSize).also { it.limit(0) }
-        outboundBuffer = ByteBuffer.allocate(engine.session.packetBufferSize)
-
         try {
-            startSSLHandshake()
-        } catch (e: CertificateException) {
-            val cause = e.cause
-            if (cause is CertPathValidatorException) {
-                notifyUntrustedCertificate(cause.certPath.certificates[0])
-
-                bridge.controlMailbox.send(ControlMessage(Where.CERT_PATH, Result.ERR_VERIFICATION_FAILED, generateCertPathLog(cause)))
-
-                return false
-            } else {
-                throw e
-            }
+            tlsSocket.startHandshake()
+        } catch (error: SSLException) {
+            val cause = generateSequence<Throwable>(error) { it.cause }
+                .filterIsInstance<CertPathValidatorException>().firstOrNull() ?: throw error
+            cause.certPath?.certificates?.firstOrNull()?.let { notifyUntrustedCertificate(it) }
+            bridge.controlMailbox.send(ControlMessage(Where.CERT_PATH, Result.ERR_VERIFICATION_FAILED, generateCertPathLog(cause)))
+            return false
         }
 
-        if (getBooleanPrefValue(OscPrefKey.SSL_DO_VERIFY, bridge.prefs)) {
-            HttpsURLConnection.getDefaultHostnameVerifier().also {
-                if (!it.verify(sslHostname, engine.session)) {
-                    bridge.controlMailbox.send(ControlMessage(Where.SSL, Result.ERR_VERIFICATION_FAILED))
-                    return false
-                }
-            }
+        if (getBooleanPrefValue(OscPrefKey.SSL_DO_VERIFY, bridge.prefs) &&
+            !HttpsURLConnection.getDefaultHostnameVerifier().verify(sslHostname, tlsSocket.session)
+        ) {
+            bridge.controlMailbox.send(ControlMessage(Where.SSL, Result.ERR_VERIFICATION_FAILED))
+            return false
         }
 
+        // Keep any SSTP bytes read together with the final HTTP header.
+        socketInputStream = BufferedInputStream(tlsSocket.inputStream)
+        socketOutputStream = tlsSocket.outputStream
         return true
-    }
-
-    private suspend fun startSSLHandshake() {
-        val tempBuffer = ByteBuffer.allocate(0)
-
-        engine.beginHandshake()
-
-        while (true) {
-            yield()
-
-            when (engine.handshakeStatus) {
-                SSLEngineResult.HandshakeStatus.NEED_WRAP -> {
-                    val result = send(tempBuffer)
-                    if (result.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) {
-                        break
-                    }
-                }
-
-                SSLEngineResult.HandshakeStatus.NEED_UNWRAP -> {
-                    val result = receive(tempBuffer)
-                    if (result.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) {
-                        break
-                    }
-                }
-
-                else -> {
-                    throw NotImplementedError(engine.handshakeStatus.name)
-                }
-            }
-        }
     }
 
     private suspend fun establishProxy(): Boolean {
@@ -250,36 +214,20 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
             }
         }.joinToString(separator = HTTP_DELIMITER, postfix = HTTP_SUFFIX).toByteArray(Charsets.US_ASCII)
 
-        socketOutputStream.write(request)
-        socketOutputStream.flush()
-
-        var response = ""
-        while (true) {
-            response += socketInputStream.read().toChar()
-
-            if (response.endsWith(HTTP_SUFFIX)) {
-                break
-            }
+        socket.getOutputStream().apply {
+            write(request)
+            flush()
         }
 
-        val responseHeader = response.split(HTTP_DELIMITER)[0]
-
-        if (responseHeader.contains("403")) {
-            bridge.controlMailbox.send(ControlMessage(Where.PROXY, Result.ERR_AUTHENTICATION_FAILED))
-            return false
+        when (readHttpStatus(socket.getInputStream())) {
+            200 -> return true
+            403, 407 -> bridge.controlMailbox.send(ControlMessage(Where.PROXY, Result.ERR_AUTHENTICATION_FAILED))
+            else -> bridge.controlMailbox.send(ControlMessage(Where.PROXY, Result.ERR_UNEXPECTED_MESSAGE))
         }
-
-        if (!responseHeader.contains("200")) {
-            bridge.controlMailbox.send(ControlMessage(Where.PROXY, Result.ERR_UNEXPECTED_MESSAGE))
-            return false
-        }
-
-        return true
+        return false
     }
 
     private suspend fun establishHttp(): Boolean {
-        val buffer = ByteBuffer.allocate(getApplicationBufferSize())
-
         val request = arrayOf(
             "SSTP_DUPLEX_POST /sra_{BA195980-CD49-458b-9E23-C84EE0ADCD75}/ HTTP/1.1",
             "Content-Length: 18446744073709551615",
@@ -287,35 +235,14 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
             "SSTPCORRELATIONID: {${bridge.guid}}"
         ).joinToString(separator = HTTP_DELIMITER, postfix = HTTP_SUFFIX).toByteArray(Charsets.US_ASCII)
 
-        buffer.put(request)
-        buffer.flip()
-
-        send(buffer)
-
-        buffer.position(0)
-        buffer.limit(0)
-
-        var response = ""
-        outer@ while (true) {
-            receive(buffer)
-
-            for (i in 0 until buffer.remaining()) {
-                response += buffer.get().toIntAsUByte().toChar()
-
-                if (response.endsWith(HTTP_SUFFIX)) {
-                    break@outer
-                }
-            }
-        }
-
-        if (!response.split(HTTP_DELIMITER)[0].contains("200")) {
-            bridge.controlMailbox.send(ControlMessage(Where.SSL, Result.ERR_UNEXPECTED_MESSAGE))
+        socketOutputStream.write(request)
+        socketOutputStream.flush()
+        if (readHttpStatus(socketInputStream) != 200) {
+            bridge.controlMailbox.send(ControlMessage(Where.SSTP_REQUEST, Result.ERR_UNEXPECTED_MESSAGE))
             return false
         }
 
-
-        socket!!.soTimeout = 1_000
-        bridge.service.protect(socket)
+        tlsSocket.soTimeout = 1_000
         return true
     }
 
@@ -335,7 +262,7 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
         }
 
         log += "[CERT PATH]\n"
-        exception.certPath.certificates.forEachIndexed { i, cert ->
+        exception.certPath?.certificates?.forEachIndexed { i, cert ->
             log += "-----CERT at $i-----\n"
             log += "$cert\n"
             log += "-----END CERT-----\n\n"
@@ -384,100 +311,40 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
     }
 
     internal fun getSession(): SSLSession {
-        return engine.session
+        return tlsSocket.session
     }
 
     internal fun getServerCertificate(): ByteArray {
-        return engine.session.peerCertificates[0].encoded
+        return tlsSocket.session.peerCertificates[0].encoded
     }
 
     internal fun getApplicationBufferSize(): Int {
-        return engine.session.applicationBufferSize
+        return tlsSocket.session.applicationBufferSize
     }
 
-    internal fun receive(buffer: ByteBuffer): SSLEngineResult {
-        var startPayload: Int
-        var result: SSLEngineResult
-
-        while (true) {
-            startPayload = buffer.position()
-            buffer.position(buffer.limit())
-            buffer.limit(buffer.capacity())
-
-            result = engine.unwrap(inboundBuffer, buffer)
-
-            when (result.status) {
-                SSLEngineResult.Status.OK -> {
-                    break
-                }
-
-                SSLEngineResult.Status.BUFFER_OVERFLOW -> {
-                    buffer.limit(buffer.position())
-                    buffer.position(startPayload)
-
-                    buffer.slide()
-                }
-
-                SSLEngineResult.Status.BUFFER_UNDERFLOW -> {
-                    buffer.limit(buffer.position())
-                    buffer.position(startPayload)
-
-                    inboundBuffer.slide()
-
-                    try {
-                        val readSize = socketInputStream.read(
-                            inboundBuffer.array(),
-                            inboundBuffer.limit(),
-                            inboundBuffer.capacityAfterLimit
-                        )
-
-                        inboundBuffer.limit(inboundBuffer.limit() + readSize)
-                    } catch (_: SocketTimeoutException) { }
-                }
-
-                else -> {
-                    throw NotImplementedError(result.status.name)
-                }
-            }
+    internal fun receive(buffer: ByteBuffer) {
+        buffer.compact()
+        try {
+            val read = socketInputStream.read(buffer.array(), buffer.position(), buffer.remaining())
+            if (read < 0) throw EOFException()
+            buffer.position(buffer.position() + read)
+        } catch (_: SocketTimeoutException) {
+            // Return to the read loop so it can service the SSTP and PPP echo timers.
+        } finally {
+            buffer.flip()
         }
-
-        buffer.limit(buffer.position())
-        buffer.position(startPayload)
-
-        return result
     }
 
-    internal suspend fun send(buffer: ByteBuffer): SSLEngineResult {
+    internal suspend fun send(buffer: ByteBuffer) {
         mutex.withLock {
-            var result: SSLEngineResult
-
-            while (true) {
-                outboundBuffer.clear()
-
-                result = engine.wrap(buffer, outboundBuffer)
-                if (result.status != SSLEngineResult.Status.OK) {
-                    throw NotImplementedError(result.status.name)
-                }
-
-                socketOutputStream.write(
-                    outboundBuffer.array(),
-                    0,
-                    outboundBuffer.position()
-                )
-
-                if (!buffer.hasRemaining()) {
-                    socketOutputStream.flush()
-
-                    break
-                }
-            }
-
-            return result
+            socketOutputStream.write(buffer.array(), buffer.arrayOffset() + buffer.position(), buffer.remaining())
+            socketOutputStream.flush()
+            buffer.position(buffer.limit())
         }
     }
 
     internal fun close() {
         jobInitialize?.cancel()
-        socket?.close()
+        socket.close()
     }
 }

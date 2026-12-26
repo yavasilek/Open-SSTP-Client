@@ -11,6 +11,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import kittoku.osc.R
 import kittoku.osc.preference.OscPrefKey
+import kittoku.osc.preference.accessor.setStringPrefValue
 import kittoku.osc.preference.checkPreferences
 import kittoku.osc.preference.custom.HomeConnectorPreference
 import kittoku.osc.preference.toastInvalidSetting
@@ -23,6 +24,8 @@ class HomeFragment : PreferenceFragmentCompat() {
     private val preparationLauncher = registerForActivityResult(StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             startVpnService(ACTION_VPN_CONNECT)
+        } else {
+            setStringPrefValue("VPN permission denied", OscPrefKey.HOME_STATUS, preferenceManager.sharedPreferences!!)
         }
     }
 
@@ -51,6 +54,7 @@ class HomeFragment : PreferenceFragmentCompat() {
             it.onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newState ->
                 if (newState == true) {
                     checkPreferences(preferenceManager.sharedPreferences!!)?.also { message ->
+                        setStringPrefValue(message, OscPrefKey.HOME_STATUS, preferenceManager.sharedPreferences!!)
                         toastInvalidSetting(message, requireContext())
                         return@OnPreferenceChangeListener false
                     }
@@ -62,7 +66,8 @@ class HomeFragment : PreferenceFragmentCompat() {
                     startVpnService(ACTION_VPN_DISCONNECT)
                 }
 
-                true
+                // The service updates the switch only after Android grants consent.
+                false
             }
         }
     }
