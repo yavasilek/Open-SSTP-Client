@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import androidx.preference.SwitchPreferenceCompat
 import kittoku.osc.R
 import kittoku.osc.activity.BLANK_ACTIVITY_TYPE_APPS
 import kittoku.osc.activity.BlankActivity
@@ -25,11 +26,9 @@ internal class SettingFragment : PreferenceFragmentCompat() {
     private lateinit var selectAppsPref: RouteSelectedAppsPreference
 
     private val certDirLauncher = registerForActivityResult(StartActivityForResult()) { result ->
-        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data?.also {
-            requireContext().contentResolver.takePersistableUriPermission(
-                it, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } else null
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        requireContext().contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
         setURIPrefValue(uri, OscPrefKey.SSL_CERT_DIR, prefs)
 
@@ -37,11 +36,9 @@ internal class SettingFragment : PreferenceFragmentCompat() {
     }
 
     private val logDirLauncher = registerForActivityResult(StartActivityForResult()) { result ->
-        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data?.also {
-            requireContext().contentResolver.takePersistableUriPermission(
-                it, Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-        } else null
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        requireContext().contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
 
         setURIPrefValue(uri, OscPrefKey.LOG_DIR, prefs)
 
@@ -63,6 +60,36 @@ internal class SettingFragment : PreferenceFragmentCompat() {
         setCertDirListener()
         setLogDirListener()
         setSelectAppsListener()
+        attachAdvancedSettings()
+    }
+
+    private fun attachAdvancedSettings() {
+        val toggle = requireNotNull(findPreference<SwitchPreferenceCompat>("show_advanced_settings"))
+        val advancedKeys = listOf(
+            "proxy_settings",
+            "ppp_layer_settings",
+            "ppp_network_settings",
+            "log_settings",
+            OscPrefKey.SSL_VERSION.name,
+            OscPrefKey.SSL_DO_VERIFY.name,
+            OscPrefKey.SSL_DO_SPECIFY_CERT.name,
+            OscPrefKey.SSL_CERT_DIR.name,
+            OscPrefKey.SSL_DO_SELECT_SUITES.name,
+            OscPrefKey.SSL_SUITES.name,
+            OscPrefKey.SSL_DO_USE_CUSTOM_SNI.name,
+            OscPrefKey.SSL_CUSTOM_SNI.name,
+            OscPrefKey.PPP_AUTH_TIMEOUT.name,
+            OscPrefKey.DNS_DO_USE_CUSTOM_SERVER.name,
+            OscPrefKey.DNS_CUSTOM_ADDRESS.name,
+            OscPrefKey.RECONNECTION_COUNT.name,
+            OscPrefKey.RECONNECTION_INTERVAL.name,
+        )
+        val advancedPreferences = advancedKeys.map { requireNotNull(findPreference<Preference>(it)) }
+        advancedPreferences.forEach { it.isVisible = toggle.isChecked }
+        toggle.setOnPreferenceChangeListener { _, value ->
+            advancedPreferences.forEach { it.isVisible = value == true }
+            true
+        }
     }
 
     private fun setCertDirListener() {

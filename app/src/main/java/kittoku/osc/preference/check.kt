@@ -21,11 +21,11 @@ internal fun toastInvalidSetting(message: String, context: Context) {
 
 internal fun checkPreferences(prefs: SharedPreferences): String? {
     getStringPrefValue(OscPrefKey.HOME_HOSTNAME, prefs).also {
-        if (it.isEmpty()) return "Hostname is missing"
+        if (it.isBlank()) return "Hostname is missing"
     }
 
     getIntPrefValue(OscPrefKey.SSL_PORT, prefs).also {
-        if (it !in 0..65535) return "The given port is out of 0-65535"
+        if (it !in 1..65535) return "The given port is out of 1-65535"
     }
 
     val doSpecifyCerts = getBooleanPrefValue(OscPrefKey.SSL_DO_SPECIFY_CERT, prefs)
@@ -46,12 +46,12 @@ internal fun checkPreferences(prefs: SharedPreferences): String? {
     if (doUseCustomSNI && customSNIHostname.isEmpty()) return "Custom SNI Hostname must not be blank"
 
     if (getBooleanPrefValue(OscPrefKey.PROXY_DO_USE_PROXY, prefs)) {
-        getStringPrefValue(OscPrefKey.HOME_HOSTNAME, prefs).also {
-            if (it.isEmpty()) return "Proxy server hostname is missing"
+        getStringPrefValue(OscPrefKey.PROXY_HOSTNAME, prefs).also {
+            if (it.isBlank()) return "Proxy server hostname is missing"
         }
 
         getIntPrefValue(OscPrefKey.PROXY_PORT, prefs).also {
-            if (it !in 0..65535) return "The given proxy server port is out of 0-65535"
+            if (it !in 1..65535) return "The given proxy server port is out of 1-65535"
         }
     }
 

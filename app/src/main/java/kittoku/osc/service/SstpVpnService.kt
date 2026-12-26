@@ -112,9 +112,8 @@ internal class SstpVpnService : VpnService() {
 
                 logWriter?.write("Establish VPN connection")
 
-                initializeClient()
-
                 setRootState(true)
+                initializeClient()
 
                 START_STICKY
             }

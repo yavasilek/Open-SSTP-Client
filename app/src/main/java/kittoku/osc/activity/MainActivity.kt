@@ -1,9 +1,12 @@
 package kittoku.osc.activity
 
 import android.Manifest
+import android.app.StatusBarManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -36,7 +39,7 @@ import kittoku.osc.preference.custom.OscPreference
 import kittoku.osc.preference.deserializeProfile
 import kittoku.osc.preference.importProfile
 import kittoku.osc.preference.serializeProfile
-import java.io.BufferedInputStream
+import kittoku.osc.service.SstpTileService
 import java.io.BufferedOutputStream
 
 
@@ -58,10 +61,8 @@ class MainActivity : AppCompatActivity() {
 
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.also {
-            val profile = contentResolver.openInputStream(it)?.let { stream ->
-                BufferedInputStream(stream).let {
-                    deserializeProfile(it.reader(Charsets.UTF_8).readText())
-                }
+            val profile = contentResolver.openInputStream(it)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                deserializeProfile(reader.readText())
             }
 
             if (profile == null) {
@@ -150,12 +151,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreateOptionsMenu(menu: Menu?): Boolean {
         MenuInflater(this).inflate(R.menu.home_menu, menu)
+        menu?.findItem(R.id.add_vpn_tile)?.isVisible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
 
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
+            R.id.add_vpn_tile -> requestVpnTile()
+
             R.id.load_profile -> {
                 profileLauncher.launch(Intent(this, BlankActivity::class.java).putExtra(
                     EXTRA_KEY_TYPE,
@@ -170,9 +174,31 @@ class MainActivity : AppCompatActivity() {
             R.id.export_profile -> showExportDialog()
 
             R.id.reload_defaults -> showReloadDialog()
+            else -> return super.onOptionsItemSelected(item)
         }
 
         return true
+    }
+
+    private fun requestVpnTile() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getSystemService(StatusBarManager::class.java).requestAddTileService(
+                ComponentName(this, SstpTileService::class.java),
+                getText(R.string.app_name),
+                Icon.createWithResource(this, R.drawable.ic_baseline_vpn_lock_24),
+                mainExecutor,
+            ) { result ->
+                when (result) {
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                        Toast.makeText(this, R.string.vpn_tile_already_added, Toast.LENGTH_SHORT).show()
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED,
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> Unit
+                    else -> Toast.makeText(this, R.string.vpn_tile_manual, Toast.LENGTH_LONG).show()
+                }
+            }
+        } else {
+            Toast.makeText(this, R.string.vpn_tile_manual, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun showSaveDialog() {

@@ -15,7 +15,7 @@ import kittoku.osc.client.ppp.auth.EAPClient
 import kittoku.osc.client.ppp.auth.PAPClient
 import kittoku.osc.extension.probeByte
 import kittoku.osc.extension.probeShort
-import kittoku.osc.extension.toIntAsUShort
+import kittoku.osc.io.SstpWire
 import kittoku.osc.unit.ppp.Frame
 import kittoku.osc.unit.ppp.IpcpConfigureFrame
 import kittoku.osc.unit.ppp.Ipv6cpConfigureFrame
@@ -128,13 +128,20 @@ internal class IncomingManager(internal val bridge: SharedBridge) {
                 }
 
 
-                val size = getPacketSize(buffer)
-                when (size) {
-                    in 4..bufferSize -> { }
+                if (buffer.remaining() < Int.SIZE_BYTES) {
+                    bridge.sslTerminal!!.receive(buffer)
+                    continue
+                }
 
-                    -1 -> {
-                        bridge.sslTerminal!!.receive(buffer)
-                        continue
+                val size = SstpWire.incomingLength(buffer.getInt(buffer.position()))
+                when (size) {
+                    in 8..bufferSize -> { }
+
+                    -2 -> {
+                        bridge.controlMailbox.send(
+                            ControlMessage(Where.INCOMING, Result.ERR_UNKNOWN_TYPE)
+                        )
+                        return@launch
                     }
 
                     else -> {
@@ -179,7 +186,7 @@ internal class IncomingManager(internal val bridge: SharedBridge) {
                         
 
                         // CONTROL
-                        val code = buffer.probeByte(8)
+                        val code = if (size > 8) buffer.probeByte(8) else 0.toByte()
                         val isGo = when (protocol) {
                             PPP_PROTOCOL_LCP -> processLcpFrame(code, buffer)
                             PPP_PROTOCOL_PAP -> processPAPFrame(code, buffer)
@@ -210,14 +217,6 @@ internal class IncomingManager(internal val bridge: SharedBridge) {
                     }
                 }
             }
-        }
-    }
-
-    private fun getPacketSize(buffer: ByteBuffer): Int {
-        return if (buffer.remaining() < 4) {
-            -1
-        } else {
-            buffer.probeShort(2).toIntAsUShort()
         }
     }
 

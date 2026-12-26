@@ -8,6 +8,7 @@ android {
     namespace 'kittoku.osc'
 
     compileSdk 36
+    ndkVersion '27.3.13750724'
 
     defaultConfig {
         applicationId "kittoku.osc"
@@ -39,6 +40,27 @@ android {
         viewBinding true
         buildConfig true
     }
+}
+
+def rustNativeLibraries = layout.buildDirectory.dir('generated/sstpWire/jniLibs')
+def rustTargetDirectory = layout.buildDirectory.dir('rustTarget')
+def rustSources = rootProject.layout.projectDirectory.dir('native')
+def rustNdkDirectory = androidComponents.sdkComponents.sdkDirectory.map {
+    it.dir('ndk/27.3.13750724')
+}
+def buildRustSstpWire = tasks.register('buildRustSstpWire', Exec) {
+    inputs.dir(rustSources)
+    inputs.dir(rustNdkDirectory)
+    outputs.dir(rustNativeLibraries)
+    outputs.dir(rustTargetDirectory)
+    commandLine 'bash', rustSources.file('build-android.sh').asFile,
+        rustNdkDirectory.get().asFile, rustNativeLibraries.get().asFile,
+        rustTargetDirectory.get().asFile
+}
+
+android.sourceSets.main.jniLibs.srcDir(rustNativeLibraries.get().asFile)
+tasks.matching { it.name.endsWith('JniLibFolders') }.configureEach {
+    dependsOn(buildRustSstpWire)
 }
 
 dependencies {

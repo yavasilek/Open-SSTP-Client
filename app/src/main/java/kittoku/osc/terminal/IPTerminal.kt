@@ -69,8 +69,8 @@ internal class IPTerminal(private val bridge: SharedBridge) {
             setIPv6BasedRouting()
         }
 
-        if (doAddCustomRoutes) {
-            addCustomRoutes()
+        if (doAddCustomRoutes && !addCustomRoutes()) {
+            return
         }
 
         if (doEnableAppBasedRule) {

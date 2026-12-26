@@ -4,10 +4,6 @@ import kittoku.osc.ControlMessage
 import kittoku.osc.Result
 import kittoku.osc.SharedBridge
 import kittoku.osc.Where
-import kittoku.osc.unit.ppp.PPP_HDLC_HEADER
-import kittoku.osc.unit.ppp.PPP_PROTOCOL_IP
-import kittoku.osc.unit.ppp.PPP_PROTOCOL_IPv6
-import kittoku.osc.unit.sstp.SSTP_PACKET_TYPE_DATA
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
@@ -16,10 +12,6 @@ import java.nio.ByteBuffer
 
 
 private const val PREFIX_SIZE = 8
-
-private const val IPv4_VERSION_HEADER: Int = (0x4).shl(4 + 3 * Byte.SIZE_BITS)
-private const val IPv6_VERSION_HEADER: Int = (0x6).shl(4 + 3 * Byte.SIZE_BITS)
-private const val IP_VERSION_MASK: Int = (0xF).shl(4 + 3 * Byte.SIZE_BITS)
 
 internal class OutgoingManager(private val bridge: SharedBridge) {
     private var jobMain: Job? = null
@@ -74,31 +66,18 @@ internal class OutgoingManager(private val bridge: SharedBridge) {
     }
 
     private suspend fun load(packet: ByteBuffer): Boolean { // true if data protocol is enabled
-        val header = packet.getInt(0)
-        val protocol = when (header and IP_VERSION_MASK) {
-            IPv4_VERSION_HEADER -> {
-                if (!bridge.PPP_IPv4_ENABLED) return false
+        if (!packet.hasRemaining()) return false
+        val version = (packet.get(packet.position()).toInt() and 0xff) ushr 4
+        if (version == 4 && !bridge.PPP_IPv4_ENABLED) return false
+        if (version == 6 && !bridge.PPP_IPv6_ENABLED) return false
 
-                PPP_PROTOCOL_IP
-            }
-
-            IPv6_VERSION_HEADER -> {
-                if (!bridge.PPP_IPv6_ENABLED) return false
-
-                PPP_PROTOCOL_IPv6
-            }
-
-            else -> {
-                bridge.controlMailbox.send(ControlMessage(Where.OUTGOING, Result.ERR_UNKNOWN_TYPE))
-
-                return false
-            }
+        val prefix = SstpWire.ipPrefix(version, packet.remaining())
+        if (prefix == 0L) {
+            bridge.controlMailbox.send(ControlMessage(Where.OUTGOING, Result.ERR_UNKNOWN_TYPE))
+            return false
         }
 
-        mainBuffer.putShort(SSTP_PACKET_TYPE_DATA)
-        mainBuffer.putShort((packet.remaining() + PREFIX_SIZE).toShort())
-        mainBuffer.putShort(PPP_HDLC_HEADER)
-        mainBuffer.putShort(protocol)
+        mainBuffer.putLong(prefix)
         mainBuffer.put(packet)
 
         return true
