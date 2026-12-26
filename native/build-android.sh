@@ -19,8 +19,7 @@ fi
 build_library() {
     local target=$1 abi=$2 compiler=$3
     local linker="CARGO_TARGET_$(printf %s "$target" | tr "[:lower:]-" "[:upper:]_")_LINKER"
-    # no_std omits the default libc link, but the NDK startup objects still
-    # reference libc. Reject missing symbols at link time instead of on Android.
+    # Reject missing symbols at link time instead of on Android.
     local flags="-C link-arg=-lc -C link-arg=-Wl,-z,defs,-soname,libsstp_wire.so,-z,max-page-size=16384"
     env "$linker=$toolchain/$compiler" \
         "RUSTFLAGS=${RUSTFLAGS:-} $flags" \

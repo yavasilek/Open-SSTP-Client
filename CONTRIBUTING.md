@@ -18,6 +18,18 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 bash gradlew :app:assembleDebug
 ```
 
-Gradle packages the Rust library for all four Android ABIs. Run the wire
-format tests on the host with
-`cargo test --locked --manifest-path native/sstp-wire/Cargo.toml --target-dir app/build/rustHost`.
+Gradle packages the Rust client for all four Android ABIs. The optional
+`-PsplitAbis` flag also builds single-ABI packages. Release builds are unsigned.
+Run the protocol tests, host JNI tests and Android build from the repository root.
+
+```sh
+cargo test --locked --manifest-path native/sstp-wire/Cargo.toml --target-dir app/build/rustHost
+bash gradlew :app:testDebugUnitTest
+bash gradlew -PsplitAbis :app:assembleRelease
+```
+
+The native session and uplink workers share one Android TLS connection. The
+service owns the original TUN descriptor until both workers have exited. Each
+worker owns a separate duplicate. Keep the callback names in
+`app/proguard-rules.pro` in sync with the JNI signatures in
+`native/sstp-wire/src/android.rs` when changing the Android adapter.

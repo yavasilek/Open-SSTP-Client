@@ -1,106 +1,74 @@
 package kittoku.osc.preference
 
 import android.content.SharedPreferences
+import kittoku.osc.io.NativeClient
 import kittoku.osc.preference.accessor.getBooleanPrefValue
 import kittoku.osc.preference.accessor.getIntPrefValue
 import kittoku.osc.preference.accessor.getSetPrefValue
 import kittoku.osc.preference.accessor.getStringPrefValue
 import kittoku.osc.preference.accessor.getURIPrefValue
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.Json
+import org.json.JSONArray
+import org.json.JSONObject
 
+private val booleans = DEFAULT_BOOLEAN_MAP.keys - setOf(OscPrefKey.ROOT_STATE, OscPrefKey.HOME_CONNECTOR)
+private val strings = DEFAULT_STRING_MAP.keys - OscPrefKey.HOME_STATUS
 
-private val EXCLUDED_BOOLEAN_PREFERENCES = arrayOf(
-    OscPrefKey.ROOT_STATE,
-    OscPrefKey.HOME_CONNECTOR,
-    OscPrefKey.HOME_STATUS,
-)
-
-private val EXCLUDED_STRING_PREFERENCES = arrayOf(
-    OscPrefKey.HOME_STATUS,
-)
-
-@Serializable
-internal class Profile() {
-    internal val booleanSetting = mutableMapOf<String, Boolean>()
-    internal val intSetting = mutableMapOf<String, Int>()
-    internal val stringSetting = mutableMapOf<String, String>()
-    internal val setSetting = mutableMapOf<String, Set<String>>()
-    internal val uriSetting = mutableMapOf<String, String>()
-}
-
+// Only Android owns the preference store. Never import transient service state.
 internal fun serializeProfile(prefs: SharedPreferences): String {
-    val profile = Profile()
-
-    DEFAULT_BOOLEAN_MAP.keys.filter { it !in EXCLUDED_BOOLEAN_PREFERENCES }.forEach {
-        profile.booleanSetting[it.name] = getBooleanPrefValue(it, prefs)
+    val result = JSONObject()
+    fun putMap(name: String, keys: Set<OscPrefKey>, value: (OscPrefKey) -> Any?) {
+        val map = JSONObject()
+        keys.forEach { key -> value(key)?.let { map.put(key.name, it) } }
+        result.put(name, map)
     }
-
-
-    DEFAULT_INT_MAP.keys.forEach {
-        profile.intSetting[it.name] = getIntPrefValue(it, prefs)
-    }
-
-    DEFAULT_STRING_MAP.keys.filter { it !in EXCLUDED_STRING_PREFERENCES }.forEach {
-        profile.stringSetting[it.name] = getStringPrefValue(it, prefs)
-    }
-
-    DEFAULT_SET_MAP.keys.forEach {
-        profile.setSetting[it.name] = getSetPrefValue(it, prefs)
-    }
-
-    DEFAULT_URI_MAP.keys.forEach {
-        getURIPrefValue(it, prefs)?.also { uri ->
-            profile.uriSetting[it.name] = uri.toString()
-        }
-    }
-
-    return Json.encodeToString(profile)
+    putMap("booleanSetting", booleans) { getBooleanPrefValue(it, prefs) }
+    putMap("intSetting", DEFAULT_INT_MAP.keys) { getIntPrefValue(it, prefs) }
+    putMap("stringSetting", strings) { getStringPrefValue(it, prefs) }
+    putMap("setSetting", DEFAULT_SET_MAP.keys) { JSONArray(getSetPrefValue(it, prefs).toList()) }
+    putMap("uriSetting", DEFAULT_URI_MAP.keys) { getURIPrefValue(it, prefs)?.toString() }
+    return result.toString()
 }
 
-internal fun deserializeProfile(serialized: String): Profile? {
-    return try {
-        Json.decodeFromString<Profile>(serialized.removePrefix("\uFEFF"))
-    } catch (_: SerializationException) {
-        null
+internal fun deserializeProfile(serialized: String): JSONObject? {
+    if (!NativeClient.available) return null
+    val input = serialized.toByteArray()
+    val json = try { NativeClient.normalize(input) } finally { input.fill(0) }
+    return json?.let {
+        try { JSONObject(String(it, Charsets.UTF_8)) } finally { it.fill(0) }
     }
 }
 
-internal fun importProfile(profile: Profile?, prefs: SharedPreferences) {
-    // Publish a complete profile in one operation, including to the VPN tile.
+internal fun importProfile(profile: JSONObject?, prefs: SharedPreferences) {
     val editor = prefs.edit()
-    DEFAULT_BOOLEAN_MAP.keys.filter { it !in EXCLUDED_BOOLEAN_PREFERENCES }.forEach {
-        val value = profile?.booleanSetting[it.name] ?: DEFAULT_BOOLEAN_MAP.getValue(it)
-        editor.putBoolean(it.name, value)
+    val flags = profile?.getJSONObject("booleanSetting")
+    val ints = profile?.getJSONObject("intSetting")
+    val text = profile?.getJSONObject("stringSetting")
+    val sets = profile?.getJSONObject("setSetting")
+    val uris = profile?.getJSONObject("uriSetting")
+    booleans.forEach { key ->
+        val fallback = DEFAULT_BOOLEAN_MAP.getValue(key)
+        editor.putBoolean(key.name, flags?.optBoolean(key.name, fallback) ?: fallback)
     }
-
-    DEFAULT_INT_MAP.keys.forEach {
-        val value = profile?.intSetting[it.name] ?: DEFAULT_INT_MAP.getValue(it)
-        editor.putString(it.name, value.toString())
+    DEFAULT_INT_MAP.forEach { (key, fallback) ->
+        editor.putString(key.name, (ints?.optInt(key.name, fallback) ?: fallback).toString())
     }
-
-    DEFAULT_STRING_MAP.keys.filter { it !in EXCLUDED_STRING_PREFERENCES }.forEach {
-        val value = profile?.stringSetting[it.name] ?: DEFAULT_STRING_MAP.getValue(it)
-        editor.putString(it.name, value)
+    strings.forEach { key ->
+        val fallback = DEFAULT_STRING_MAP.getValue(key)
+        editor.putString(key.name, text?.optString(key.name, fallback) ?: fallback)
     }
-
-    DEFAULT_SET_MAP.keys.forEach {
-        val value = profile?.setSetting[it.name] ?: DEFAULT_SET_MAP.getValue(it)
-
-        editor.putStringSet(it.name, value)
+    DEFAULT_SET_MAP.forEach { (key, fallback) ->
+        val array = sets?.optJSONArray(key.name)
+        val value = array?.let { List(it.length(), it::getString).toSet() } ?: fallback
+        editor.putStringSet(key.name, value)
     }
-
-    DEFAULT_URI_MAP.keys.forEach {
-        editor.putString(it.name, profile?.uriSetting[it.name].orEmpty())
-    }
+    DEFAULT_URI_MAP.keys.forEach { editor.putString(it.name, uris?.optString(it.name).orEmpty()) }
     editor.apply()
 }
 
-internal fun summarizeProfile(profile: Profile): String {
-    val hostname = profile.stringSetting[OscPrefKey.HOME_HOSTNAME.name]
-    val username = profile.stringSetting[OscPrefKey.HOME_USERNAME.name]
-    val portNumber = profile.intSetting[OscPrefKey.SSL_PORT.name].toString()
-
-    return "[Hostname]\n$hostname\n\n[Username]\n$username\n\n[Port Number]\n$portNumber"
+internal fun summarizeProfile(profile: JSONObject): String {
+    val strings = profile.getJSONObject("stringSetting")
+    val hostname = strings.optString("HOME_HOSTNAME")
+    val username = strings.optString("HOME_USERNAME")
+    val port = profile.getJSONObject("intSetting").optInt("SSL_PORT", 443)
+    return "[Hostname]\n$hostname\n\n[Username]\n$username\n\n[Port Number]\n$port"
 }

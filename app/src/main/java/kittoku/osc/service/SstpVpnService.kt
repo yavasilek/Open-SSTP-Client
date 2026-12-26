@@ -18,7 +18,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.preference.PreferenceManager
 import kittoku.osc.R
-import kittoku.osc.SharedBridge
 import kittoku.osc.control.Controller
 import kittoku.osc.control.LogWriter
 import kittoku.osc.preference.OscPrefKey
@@ -141,7 +140,7 @@ internal class SstpVpnService : VpnService() {
     }
 
     private fun initializeClient() {
-        controller = Controller(SharedBridge(this)).also {
+        controller = Controller(this).also {
             it.launchJobMain()
         }
     }
