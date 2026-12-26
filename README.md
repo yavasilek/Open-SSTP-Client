@@ -2,10 +2,10 @@
 
 ## Тестовая ветка rust-android
 
-[Скачать APK 1.10.4-rc1](https://github.com/yavasilek/Open-SSTP-Client/raw/refs/heads/rust-android/downloads/Open-SSTP-1.10.4-rc1.apk) · [Сборка из исходников](CONTRIBUTING.md#building-the-android-app)
+[Универсальный APK 1.10.4-rc2](https://github.com/yavasilek/Open-SSTP-Client/raw/refs/heads/rust-android/downloads/Open-SSTP-1.10.4-rc2.apk) · [APK для ARM64](https://github.com/yavasilek/Open-SSTP-Client/raw/refs/heads/rust-android/downloads/Open-SSTP-1.10.4-rc2-arm64.apk) · [Сборка из исходников](CONTRIBUTING.md#building-the-android-app)
 
-Эта версия обрабатывает заголовки пакетов SSTP и PPP на Rust. Интерфейс и VPN-служба работают на Kotlin.
-APK подписан тем же тестовым ключом, что и предыдущая Rust Preview. Для обновления установите его поверх Preview.
+Для Android 6 и новее. Выберите один APK. Если не знаете архитектуру телефона, используйте универсальный.
+Обе сборки подписаны тем же тестовым ключом, что и Rust Preview и RC1. Установите обновление поверх предыдущей версии.
 Сборки Google Play могут иметь другую подпись. Сохраните резервную копию профиля перед удалением приложения.
 В экспортированном JSON есть пароль.
 
@@ -15,6 +15,16 @@ APK подписан тем же тестовым ключом, что и пре
    При импорте применяются параметры из файла. Политику выхода в интернет для VPN-клиента назначьте на роутере.
 3. Включите VPN на вкладке **HOME** и подтвердите запрос Android. При ошибке проверьте **Current Status**.
 4. Для управления из шторки выберите **⋮ → Add VPN tile**. На Android 7–12 добавьте плитку вручную через редактор быстрых настроек.
+
+### Что работает на Rust
+
+Ядро ведёт сеанс SSTP, обрабатывает HTTP CONNECT, LCP, PAP, MS-CHAPv2, EAP-MSCHAPv2,
+IPCP и IPv6CP, рассчитывает привязку к TLS-сертификату, проверяет параметры профиля,
+формирует маршруты и передаёт IP-пакеты через TUN. Код находится в [native/sstp-wire](native/sstp-wire/src).
+В этой версии нативная библиотека обязательна.
+
+Системный TLS, хранилище сертификатов, разрешение VPN, создание интерфейса через VpnService,
+перезапуск службы, настройки, уведомления и плитка используют Android API через Kotlin.
 
 ## Upstream documentation
 
