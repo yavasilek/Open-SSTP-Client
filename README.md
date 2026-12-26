@@ -1,4 +1,23 @@
 # Open SSTP Client for Android <img src="https://github.com/kittoku/Open-SSTP-Client/raw/main/images/icon.png" height="40">
+
+## Тестовая ветка rust-android
+
+[Скачать APK 1.10.4-rc1](https://github.com/yavasilek/Open-SSTP-Client/raw/refs/heads/rust-android/downloads/Open-SSTP-1.10.4-rc1.apk) · [Сборка из исходников](CONTRIBUTING.md#building-the-android-app)
+
+Эта версия обрабатывает заголовки пакетов SSTP и PPP на Rust. Интерфейс и VPN-служба работают на Kotlin.
+APK подписан тем же тестовым ключом, что и предыдущая Rust Preview. Для обновления установите его поверх Preview.
+Сборки Google Play могут иметь другую подпись. Сохраните резервную копию профиля перед удалением приложения.
+В экспортированном JSON есть пароль.
+
+1. Введите имя сервера, логин и пароль или выберите **⋮ → Import Profile**. При обновлении профиль сохраняется.
+2. Для всего IPv4-трафика через Keenetic включите **Add Default Route** и выключите **Enable App-Based Rule**.
+   Оставьте **Verify Hostname** включённым. Это значения по умолчанию для нового профиля.
+   При импорте применяются параметры из файла. Политику выхода в интернет для VPN-клиента назначьте на роутере.
+3. Включите VPN на вкладке **HOME** и подтвердите запрос Android. При ошибке проверьте **Current Status**.
+4. Для управления из шторки выберите **⋮ → Add VPN tile**. На Android 7–12 добавьте плитку вручную через редактор быстрых настроек.
+
+## Upstream documentation
+
 This is an open-sourced Secure Socket Tunneling Protocol (MS-SSTP) client for Android, developed for accessing to 
 [VPN Azure Cloud](https://www.vpnazure.net/) (or [SoftEther VPN Server](https://www.softether.org/)). 
 So no test with other servers is done. Its behavior may be still unstable.
