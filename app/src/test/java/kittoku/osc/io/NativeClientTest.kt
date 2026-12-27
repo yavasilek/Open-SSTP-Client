@@ -49,7 +49,7 @@ class NativeClientTest {
 
     private class FailedConnection : NativePlatform {
         var cancelOnRetry = false
-        var cancelled = false
+        var control = 0L
         var protectedSockets = 0
         var ended = 0
         val messages = mutableListOf<String>()
@@ -58,17 +58,18 @@ class NativeClientTest {
             protectedSockets++
             throw ConnectException("private server information")
         }
-        override fun trustedCertificates(directory: String) = error("socket was not protected")
+        override fun certificateFiles(directory: String) = error("no socket")
+        override fun trustedCertificates(uri: String) = error("socket was not protected")
         override fun onUntrustedCertificate(der: ByteArray) = error("no handshake")
         override fun newTunnel(): android.net.VpnService.Builder = error("no socket")
         override fun addApplication(builder: android.net.VpnService.Builder, name: String, allow: Boolean): String? = error("no socket")
         override fun openTunnel(builder: android.net.VpnService.Builder, initial: ByteArray): Int = error("no socket")
-        override fun isStopping() = cancelled
+        override fun onControl(id: Long) { control = id }
         override fun endAttempt() { ended++ }
         override fun errorDetail(error: Throwable) = error.javaClass.simpleName
         override fun onNotice(message: String, retry: Boolean) {
             messages.add(message)
-            if (retry && cancelOnRetry) cancelled = true
+            if (retry && cancelOnRetry) NativeClient.signal(control, 0, -1)
         }
     }
 

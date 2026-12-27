@@ -310,9 +310,13 @@ fn editor_retains_only_profile_fields_and_separates_preferences() {
     assert!(s
         .change(&mut json!({"show_advanced_settings": true}))
         .is_none());
+    s.editor = super::store_editor(0, s.open("Home", Profile::default()));
+    s.restore(super::editor(s.editor).unwrap());
+    let ptr = std::rc::Rc::as_ptr(&s.profile);
     let next = s
         .change(&mut json!({"SSL_CERT_DIR":"content://certs","HOME_PASSWORD":"x"}))
         .unwrap();
+    assert_eq!(ptr, std::rc::Rc::as_ptr(&next.profile));
     s.restore(next);
     s.init();
     assert_eq!(s.profile.uri_setting["SSL_CERT_DIR"], "content://certs");

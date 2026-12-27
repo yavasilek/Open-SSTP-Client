@@ -12,15 +12,9 @@ pub trait Platform {
     fn stopping(&mut self) -> Result<bool>;
     fn attempt(&mut self, cfg: &Profile) -> Result<Option<Failure>>;
     fn notify(&mut self, message: &str, retry: bool) -> Result<()>;
-    fn wait(&mut self, interval: Duration) -> Result<()> {
-        let start = std::time::Instant::now();
-        while let Some(left) = interval.checked_sub(start.elapsed()) {
-            if self.stopping()? {
-                break;
-            }
-            std::thread::sleep(left.min(Duration::from_millis(100)));
-        }
-        Ok(())
+    fn wait(&mut self, interval: Duration) -> Result<()>;
+    fn handover(&mut self) -> Result<bool> {
+        Ok(false)
     }
 }
 
@@ -33,7 +27,12 @@ pub fn supervise(cfg: &Profile, platform: &mut impl Platform) -> Result<()> {
     let interval = Duration::from_secs(cfg.int("RECONNECTION_INTERVAL").max(0) as u64);
     let mut remaining = limit;
     while !platform.stopping()? {
-        let Some(failure) = platform.attempt(cfg)? else {
+        let result = platform.attempt(cfg)?;
+        if platform.handover()? && !platform.stopping()? {
+            platform.notify("VPN: Network changed, reconnecting", true)?;
+            continue;
+        }
+        let Some(failure) = result else {
             break;
         };
         if platform.stopping()? {
@@ -56,6 +55,7 @@ pub fn supervise(cfg: &Profile, platform: &mut impl Platform) -> Result<()> {
             true,
         )?;
         platform.wait(interval)?;
+        platform.handover()?;
     }
     Ok(())
 }
@@ -69,6 +69,7 @@ mod tests {
         established: Option<usize>,
         cancel: bool,
         waits: usize,
+        changed: bool,
         messages: Vec<String>,
     }
     impl Platform for Fake {
@@ -82,6 +83,9 @@ mod tests {
                 established: self.established == Some(self.attempts),
             }))
         }
+        fn handover(&mut self) -> Result<bool> {
+            Ok(std::mem::take(&mut self.changed))
+        }
         fn notify(&mut self, message: &str, _: bool) -> Result<()> {
             self.messages.push(message.into());
             Ok(())
@@ -91,6 +95,19 @@ mod tests {
             self.waits += 1;
             Ok(())
         }
+    }
+    #[test]
+    fn network_replacement_reopens_once_without_ordinary_retries() {
+        let mut phone = Fake {
+            changed: true,
+            ..Fake::default()
+        };
+        supervise(&Profile::default(), &mut phone).unwrap();
+        assert_eq!((phone.attempts, phone.waits), (2, 0));
+        assert_eq!(
+            phone.messages,
+            ["VPN: Network changed, reconnecting", "Connection closed"]
+        );
     }
     #[test]
     fn bounded_retries_reset_only_after_establishment() {

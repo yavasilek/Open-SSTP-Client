@@ -26,7 +26,6 @@ import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
-import androidx.core.view.doOnLayout
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kittoku.osc.BuildConfig
@@ -35,13 +34,14 @@ import kittoku.osc.control.LiveConnection
 import kittoku.osc.io.NativeClient
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.appPreferences
+import kittoku.osc.preference.StorageFailure
 import kittoku.osc.update.Updates
 import kittoku.osc.preference.getInstalledAppInfos
 import kittoku.osc.service.ACTION_VPN_CONNECT
 import kittoku.osc.service.ACTION_VPN_DISCONNECT
 import kittoku.osc.service.SstpTileService
 import kittoku.osc.service.SstpVpnService
-import org.json.JSONArray
+import android.widget.TextView
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -73,14 +73,14 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         if (started && !isFinishing && !isDestroyed) event("render")
     }
 
-    private external fun nativeTick(content: ScrollView, elapsedMs: Long, ru: Boolean): Long
+    private var metrics: Array<TextView?>? = null
+    private external fun nativeTick(labels: Array<TextView?>, started: Long, ru: Boolean): Long
     fun publicIp() = LiveConnection.current.get()?.publicIp() ?: "—"
 
     private val tick = object : Runnable {
         override fun run() {
             if (!started || route != "home" || isFinishing || isDestroyed) return
-            val content = scroll ?: return
-            val delay = nativeTick(content, LiveConnection.current.get()?.elapsedMs ?: 0L,
+            val delay = nativeTick(metrics ?: return, LiveConnection.current.get()?.started ?: -1L,
                 Locale.getDefault().language == "ru")
             if (delay > 0) handler.postDelayed(this, delay)
         }
@@ -103,9 +103,9 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         title = getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME
         route = savedInstanceState?.getString("route") ?: "home"
         SstpVpnService.reconcile(prefs)
-        NativeClient.migrate(prefs, getString(R.string.profile))
+        try { NativeClient.migrate(prefs, getString(R.string.profile)) }
+        catch (_: StorageFailure) { toast(R.string.storage_failure); finish(); return }
         editor = lastNonConfigurationInstance as? Long ?: 0L
-        if (editor == 0L && (route == "editor" || route.startsWith("apps:"))) route = "profiles"
         pending = savedInstanceState?.getString("pending").orEmpty()
         if (intent.action == Updates.OPEN && savedInstanceState == null) route = "settings"
         initialY = savedInstanceState?.getInt("scroll") ?: 0
@@ -152,6 +152,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
             if (pending.isNotEmpty()) NativeClient.service(prefs, "cancel_switch", "")
         }
         dialog?.dismiss()
+        metrics = null
         handler.removeCallbacksAndMessages(null)
         appQuery++
         super.onDestroy()
@@ -180,12 +181,15 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     }
 
     private fun event(action: String, value: String = "", payload: Any? = null) {
-        nativeUi(prefs, action, value, payload, editor, pending, route,
+        try { nativeUi(prefs, action, value, payload, editor, pending, route,
             if (route == "settings" || action == "settings") Updates.ready(this) else "",
             BuildConfig.VERSION_NAME, Build.VERSION.SDK_INT, resources.displayMetrics.density,
             Locale.getDefault().language == "ru",
             resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
-            icons)
+            icons) } catch (_: StorageFailure) {
+            if (pending.isNotEmpty()) commandFailed("connect")
+            toast(R.string.storage_failure)
+        }
     }
 
     override fun onClick(view: View) = event(view.tag as String)
@@ -197,11 +201,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     fun present(box: AlertDialog, edit: EditText?, action: String, alternate: String, choices: Boolean) {
         dialog = box
         readDialog = { which ->
-            val value = if (choices) {
-                val list = box.listView
-                JSONArray((0 until list.count).filter(list::isItemChecked)).toString()
-            } else edit?.text?.toString().orEmpty()
-            event(if (which == DialogInterface.BUTTON_NEUTRAL) alternate else action, value)
+            event(if (which == DialogInterface.BUTTON_NEUTRAL) alternate else action,
+                edit?.text?.toString().orEmpty(), if (choices) box.listView else null)
         }
         box.setOnDismissListener {
             if (dialog === box) {
@@ -225,13 +226,14 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         refresh()
     }
 
-    fun install(root: View, content: ScrollView, page: String, background: Boolean) {
+    fun install(root: View, content: ScrollView, labels: Array<TextView?>?, page: String, query: Int) {
         val y = if (page == route) scroll?.scrollY ?: initialY else 0
         initialY = 0
         route = page
         scroll = content
+        metrics = labels
         handler.removeCallbacks(tick)
-        if (page == "home") tick.run()
+        if (labels != null) tick.run()
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
@@ -239,8 +241,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         }
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
-        if (y > 0) content.doOnLayout { content.scrollTo(0, y) }
-        if (page.startsWith("apps:")) queryApps(background)
+        if (y > 0) content.post { content.scrollTo(0, y) }
+        if (query >= 0) queryApps(query == 1)
     }
 
     private fun queryApps(background: Boolean) {
@@ -261,7 +263,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
             }
             handler.post {
                 if (request == appQuery && editor != 0L) {
-                    event("apps_loaded", payload = entries)
+                    backgroundApps = null
+                    event("apps_loaded", background.toString(), entries)
                     if (route.startsWith("apps:")) refresh()
                 }
             }

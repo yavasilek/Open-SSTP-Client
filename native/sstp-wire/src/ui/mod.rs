@@ -57,6 +57,7 @@ struct Ui<'a, 'j> {
     activity: JObject<'j>,
     prefs: JObject<'j>,
     state: State,
+    metrics: jni::objects::JObjectArray<'j>,
 }
 
 impl<'j> Ui<'_, 'j> {
@@ -82,11 +83,11 @@ impl<'j> Ui<'_, 'j> {
         )?;
         Ok(())
     }
-    fn saved(&mut self, action: &str) -> Result<Option<Profile>> {
+    fn saved(&mut self, action: &str, snapshot: JObject<'j>) -> Result<Option<Profile>> {
         let Some(("power" | "profile" | "resume", name)) = action.split_once(':') else {
             return Ok(None);
         };
-        let mut store = crate::prefs::Prefs::read(self.env, &self.prefs)?;
+        let mut store = crate::prefs::Prefs::from_map(self.env, snapshot);
         let data = Zeroizing::new(
             store
                 .string(&format!("{}{name}", model::SAVED))?
@@ -123,7 +124,7 @@ impl<'j> Ui<'_, 'j> {
         }
     }
 
-    fn dispatch(&mut self, action: &str, value: &str) -> Result<()> {
+    fn dispatch(&mut self, action: &str, value: &str, snapshot: JObject<'j>) -> Result<()> {
         // Persist only the phase and public profile name during Android
         // permission UI. A grant must never start two services.
         let resume;
@@ -155,7 +156,7 @@ impl<'j> Ui<'_, 'j> {
             }
             _ => action,
         };
-        let saved = self.saved(action)?;
+        let saved = self.saved(action, snapshot)?;
         let effect = self.state.event(action, value, saved.as_ref());
         let finished = matches!(effect, Effect::Finish(_));
         match effect {
@@ -239,6 +240,9 @@ pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
         state.editor = id;
         state.pending = env.get_string(&pending)?.into();
         state.route = env.get_string(&route)?.into();
+        if id == 0 && (state.route == "editor" || state.route.starts_with("apps:")) {
+            state.route = "profiles".into();
+        }
         state.ready = env.get_string(&ready)?.into();
         state.version = env.get_string(&version)?.into();
         state.sdk = sdk;
@@ -248,7 +252,21 @@ pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
         env.get_int_array_region(icons, 0, &mut state.icons)?;
         let mut p = crate::prefs::Prefs::read(&mut env, &prefs)?;
         state.selected = p.string("CURRENT_PROFILE")?.unwrap_or_default();
-        state.profiles = p.names()?;
+        if matches!(
+            action.as_str(),
+            "home"
+                | "profiles"
+                | "new"
+                | "import_result"
+                | "save"
+                | "save_copy"
+                | "use"
+                | "remove"
+                | "back"
+        ) || (action == "render" && matches!(state.route.as_str(), "home" | "profiles"))
+        {
+            state.profiles = p.names()?;
+        }
         state.active = p.flag("ROOT_STATE", false)?;
         state.established = p.flag("TUNNEL_ESTABLISHED", false)?;
         state.status = p.string("HOME_STATUS")?.unwrap_or_default();
@@ -258,6 +276,7 @@ pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
         state.automatic = p.flag("AUTO_UPDATE", true)?;
         state.unattended = p.flag("AUTO_INSTALL", false)?;
         state.update = p.string("UPDATE_STATUS")?.unwrap_or_default();
+        let snapshot = p.into_map();
         if state.editor != 0 {
             if let Some(draft) = editor(state.editor) {
                 state.restore(draft);
@@ -266,6 +285,7 @@ pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
                     env: &mut env,
                     activity,
                     prefs,
+                    metrics: JObject::null().into(),
                     state,
                 }
                 .command("close_editor", "");
@@ -278,11 +298,15 @@ pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
                 env: &mut env,
                 activity,
                 prefs,
+                metrics: JObject::null().into(),
                 state,
             }
             .open_editor("", profile);
         }
         if action == "apps_loaded" && state.editor != 0 {
+            if state.profile.flag("ROUTE_DO_SHOW_BACKGROUND_APPS") != (value.as_str() == "true") {
+                return Ok(());
+            }
             let mut entries = crate::prefs::strings(&mut env, &payload)?.into_iter();
             let apps = std::iter::from_fn(|| Some((entries.next()?, entries.next()?))).collect();
             state.load_apps(apps);
@@ -293,14 +317,31 @@ pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
             });
             return Ok(());
         }
+        let value =
+            if !payload.is_null() && env.is_instance_of(&payload, "android/widget/ListView")? {
+                let n = env.call_method(&payload, "getCount", "()I", &[])?.i()?;
+                let mut indices = Vec::new();
+                for i in 0..n {
+                    if env
+                        .call_method(&payload, "isItemChecked", "(I)Z", &[V::Int(i)])?
+                        .z()?
+                    {
+                        indices.push(i);
+                    }
+                }
+                Zeroizing::new(serde_json::json!(indices).to_string())
+            } else {
+                value
+            };
         state.init();
         Ui {
             env: &mut env,
             activity,
             prefs,
+            metrics: JObject::null().into(),
             state,
         }
-        .dispatch(&action, &value)
+        .dispatch(&action, &value, snapshot)
     };
     if let Err(error) = dispatch() {
         if matches!(env.exception_check(), Ok(false)) {

@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Open SSTP Client</string>
+    <string name="app_name">Open SSTP Client Rust</string>
     <string name="vpn_tile_already_added">Плитка VPN уже добавлена.</string>
-    <string name="vpn_tile_manual">Откройте шторку, нажмите «Изменить» и добавьте Open SSTP Client.</string>
+    <string name="vpn_tile_manual">Откройте шторку, нажмите «Изменить» и добавьте Open SSTP Client Rust.</string>
     <string name="profile">Профиль</string>
     <string name="exported">Профиль экспортирован</string>
     <string name="document_error">Не удалось открыть или сохранить файл</string>
@@ -10,4 +10,5 @@
     <string name="unavailable">Действие недоступно на устройстве</string>
     <string name="updates">Обновления</string>
     <string name="update_ready">Обновление загружено. Нажмите, чтобы перейти к установке.</string>
+    <string name="storage_failure">Хранилище ключей Android недоступно. Профили оставлены без изменений.</string>
 </resources>

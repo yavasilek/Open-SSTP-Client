@@ -31,7 +31,8 @@ internal class SstpTileService : TileService() {
         val active = prefs.getBoolean(OscPrefKey.ROOT_STATE, false)
         if (!NativeClient.available) return if (active) Tile.STATE_ACTIVE else Tile.STATE_UNAVAILABLE
         val granted = !active && VpnService.prepare(this) == null
-        return NativeClient.tileState(prefs, granted)
+        return try { NativeClient.tileState(prefs, granted) }
+        catch (_: kittoku.osc.preference.StorageFailure) { Tile.STATE_UNAVAILABLE }
     }
 
     private fun updateTileState() {

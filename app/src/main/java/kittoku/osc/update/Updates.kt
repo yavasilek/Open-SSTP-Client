@@ -46,6 +46,8 @@ internal object Updates {
 
     fun schedule(context: Context) {
         if (!NativeClient.available) return
+        val app = context.applicationContext
+        worker.execute { action(app, "cleanup") }
         val plan = JSONObject(action(context, "schedule"))
         val period = plan.getLong("period")
         if (plan.getBoolean("cancel")) cancelNotice(context)
@@ -109,9 +111,15 @@ internal object Updates {
     private fun process(app: Context, command: String, finished: (() -> Unit)? = null) {
         worker.execute {
             try {
-                when (action(app, command, ReleaseFiles(app))) {
-                    "current", "invalid" -> cancelNotice(app)
-                    "ready", "verified" -> deliver(app)
+                when (val result = action(app, "work:$command", ReleaseFiles(app))) {
+                    "" -> Unit
+                    "cancel" -> cancelNotice(app)
+                    "notify" -> UpdateInstaller.notifyReady(app)
+                    else -> if (Build.VERSION.SDK_INT >= 31 && allowed(app) &&
+                        UpdateInstaller.submit(app, ReleaseFiles.apk(app, result))) {
+                        action(app, "submitted")
+                        cancelNotice(app)
+                    } else UpdateInstaller.notifyReady(app)
                 }
             } catch (_: Exception) {
                 action(app, "failed")
@@ -119,15 +127,6 @@ internal object Updates {
                 if (finished != null) main.post { finished() }
             }
         }
-    }
-
-    private fun deliver(app: Context) {
-        val version = action(app, "deliver")
-        if (Build.VERSION.SDK_INT >= 31 && version.isNotEmpty() && allowed(app) &&
-            UpdateInstaller.submit(app, ReleaseFiles.apk(app, version))) {
-            action(app, "submitted")
-            cancelNotice(app)
-        } else UpdateInstaller.notifyReady(app)
     }
 
     fun install(activity: Activity) {

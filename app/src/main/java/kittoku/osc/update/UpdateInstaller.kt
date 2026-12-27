@@ -13,7 +13,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.annotation.RequiresApi
-import androidx.core.app.NotificationCompat
+import kittoku.osc.service.notification
 import kittoku.osc.R
 import kittoku.osc.io.NativeClient
 import kittoku.osc.preference.appPreferences
@@ -56,7 +56,7 @@ internal object UpdateInstaller {
         }
         val open = Intent(context, MainActivity::class.java).setAction(Updates.OPEN)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        manager.notify(ID, NotificationCompat.Builder(context, CHANNEL)
+        manager.notify(ID, context.notification(CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(context.getString(R.string.app_name) + " " + version)
             .setContentText(context.getString(R.string.update_ready))

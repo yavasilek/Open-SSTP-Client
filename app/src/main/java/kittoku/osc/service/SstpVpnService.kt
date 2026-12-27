@@ -14,8 +14,6 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.TileService
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.documentfile.provider.DocumentFile
 import kittoku.osc.R
 import kittoku.osc.update.Updates
@@ -35,6 +33,10 @@ private const val ERROR = "ERROR"
 private const val RECONNECT = "RECONNECT"
 private const val DISCONNECT = "DISCONNECT"
 
+@Suppress("DEPRECATION")
+internal fun Context.notification(channel: String) = if (Build.VERSION.SDK_INT >= 26)
+    Notification.Builder(this, channel) else Notification.Builder(this)
+
 internal fun Context.requestTileRefresh() {
     if (Build.VERSION.SDK_INT >= 26) {
         TileService.requestListeningState(this, ComponentName(this, SstpTileService::class.java))
@@ -49,20 +51,19 @@ internal fun Context.dispatchVpn(action: String) {
 
 internal class SstpVpnService : VpnService() {
     companion object {
-        private var running = false
         fun reconcile(prefs: SharedPreferences) {
-            if (!running && NativeClient.available) NativeClient.service(prefs, "reconcile", "")
+            if (NativeClient.available) NativeClient.service(prefs, "reconcile", "")
         }
     }
 
     private val prefs by lazy { appPreferences(this) }
-    private val notifications by lazy { NotificationManagerCompat.from(this) }
+    private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     internal var logWriter: OutputStream? = null
     private var controller: Controller? = null
 
     override fun onCreate() {
         super.onCreate()
-        running = true
+        if (NativeClient.available) NativeClient.service(prefs,"created","")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -101,6 +102,7 @@ internal class SstpVpnService : VpnService() {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun foreground() {
         if (Build.VERSION.SDK_INT >= 26) {
             notifications.createNotificationChannels(listOf(ERROR, RECONNECT, DISCONNECT, NOTIFICATION_CERTIFICATE_CHANNEL)
@@ -109,14 +111,14 @@ internal class SstpVpnService : VpnService() {
         val stop = PendingIntent.getService(this, 0,
             Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_DISCONNECT),
             PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
-        startForeground(DISCONNECT_ID, NotificationCompat.Builder(this, DISCONNECT)
+        startForeground(DISCONNECT_ID, notification(DISCONNECT)
             .setOngoing(true).setAutoCancel(true).setSmallIcon(R.drawable.ic_baseline_vpn_lock_24)
             .addAction(R.drawable.ic_baseline_close_24, DISCONNECT, stop).build())
     }
 
     internal fun notifyError(message: String, retry: Boolean = false) {
         if (!retry) NativeClient.service(prefs, "error", message)
-        val notice = NotificationCompat.Builder(this, if (retry) RECONNECT else ERROR)
+        val notice = notification(if (retry) RECONNECT else ERROR)
             .setSmallIcon(R.drawable.ic_baseline_vpn_lock_24).setContentText(message)
             .setAutoCancel(true).build()
         tryNotify(notice, if (retry) NOTIFICATION_RECONNECT_ID else NOTIFICATION_ERROR_ID)
@@ -136,7 +138,6 @@ internal class SstpVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        running = false
         cancelNotification(NOTIFICATION_RECONNECT_ID)
         controller?.onServiceDestroyed()
         controller = null

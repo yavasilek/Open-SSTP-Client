@@ -1,5 +1,6 @@
 //! JNI bridge for Android VPN permissions, certificate access and lifecycle.
 //! TCP, TLS, SSTP and TUN packet I/O all run on one native event loop.
+use crate::wake::Signal;
 use crate::{
     channel::{Channel, SocketControl},
     config::{Network, Profile},
@@ -14,7 +15,7 @@ use jni::{
     sys::jstring,
     JNIEnv,
 };
-use std::time::{Duration, Instant};
+use std::{sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
 const JNI_ERROR: &str = "VPN: Android I/O failed";
@@ -23,6 +24,7 @@ type Value<'a, 'b> = JValue<'a, 'b>;
 struct Host<'a, 'j> {
     env: &'a mut JNIEnv<'j>,
     platform: GlobalRef,
+    signal: Arc<Signal>,
 }
 
 impl Host<'_, '_> {
@@ -68,10 +70,13 @@ impl Host<'_, '_> {
 
 impl Platform for Host<'_, '_> {
     fn stopping(&mut self) -> Result<bool> {
-        self.env
-            .call_method(&self.platform, "isStopping", "()Z", &[])
-            .and_then(|v| v.z())
-            .map_err(|_| JNI_ERROR)
+        Ok(self.signal.stopped())
+    }
+    fn wait(&mut self, interval: Duration) -> Result<()> {
+        self.signal.wait(interval)
+    }
+    fn handover(&mut self) -> Result<bool> {
+        self.signal.handover()
     }
 
     fn notify(&mut self, message: &str, retry: bool) -> Result<()> {
@@ -93,7 +98,7 @@ impl Platform for Host<'_, '_> {
         // Release even infrequently created JNI objects on every reconnect.
         self.env
             .with_local_frame(32, |env| -> jni::errors::Result<_> {
-                Ok(Android::new(env, self.platform.clone()).run(cfg))
+                Ok(Android::new(env, self.platform.clone(), self.signal.clone()).run(cfg))
             })
             .map_err(|_| JNI_ERROR)?
     }
@@ -111,6 +116,9 @@ impl SocketControl for Host<'_, '_> {
         }
         Ok(())
     }
+    fn wake_fd(&self) -> i32 {
+        self.signal.fd()
+    }
     fn check_cancelled(&mut self) -> Result<()> {
         if self.stopping()? {
             return Err("VPN: Stopped");
@@ -126,28 +134,61 @@ impl Host<'_, '_> {
         self.env
             .with_local_frame(8, |env| -> jni::errors::Result<Result<_>> {
                 let dir = env.new_string(directory)?;
-                let certs = env
-                    .call_method(
-                        &self.platform,
-                        "trustedCertificates",
-                        "(Ljava/lang/String;)Ljava/util/Iterator;",
-                        &[Value::Object(&dir)],
-                    )?
-                    .l()?;
                 let mut anchors = rustls::RootCertStore::empty();
-                while env.call_method(&certs, "hasNext", "()Z", &[])?.z()? {
-                    let next = env
-                        .call_method(&certs, "next", "()Ljava/lang/Object;", &[])?
-                        .l()?;
-                    let cert = env.auto_local(next);
-                    let raw = env.call_method(&cert, "getEncoded", "()[B", &[])?.l()?;
-                    let bytes = env.auto_local(JByteArray::from(raw));
-                    if let Err(e) = Tls::add_root(
-                        &mut anchors,
-                        env.convert_byte_array(&bytes)?,
-                        !directory.is_empty(),
-                    ) {
-                        return Ok(Err(e));
+                let custom = !directory.is_empty();
+                fn iterator<'j>(
+                    env: &mut JNIEnv<'j>,
+                    platform: &GlobalRef,
+                    method: &str,
+                    arg: &JObject,
+                ) -> jni::errors::Result<JObject<'j>> {
+                    env.call_method(
+                        platform,
+                        method,
+                        "(Ljava/lang/String;)Ljava/util/Iterator;",
+                        &[Value::Object(arg)],
+                    )?
+                    .l()
+                }
+                let files = if custom {
+                    iterator(env, &self.platform, "certificateFiles", &dir)?
+                } else {
+                    JObject::null()
+                };
+                loop {
+                    if self.signal.stopped() {
+                        return Ok(Err("VPN: Stopped"));
+                    }
+                    let uri = if custom {
+                        if !env.call_method(&files, "hasNext", "()Z", &[])?.z()? {
+                            break;
+                        }
+                        env.call_method(&files, "next", "()Ljava/lang/Object;", &[])?
+                            .l()?
+                    } else {
+                        env.new_local_ref(&dir)?
+                    };
+                    let uri = env.auto_local(uri);
+                    if custom && env.call_method(&uri, "isEmpty", "()Z", &[])?.z()? {
+                        return Ok(Err("CERT: Invalid certificate URI"));
+                    }
+                    let certs = iterator(env, &self.platform, "trustedCertificates", &uri)?;
+                    let certs = env.auto_local(certs);
+                    while env.call_method(&certs, "hasNext", "()Z", &[])?.z()? {
+                        let next = env
+                            .call_method(&certs, "next", "()Ljava/lang/Object;", &[])?
+                            .l()?;
+                        let cert = env.auto_local(next);
+                        let raw = env.call_method(&cert, "getEncoded", "()[B", &[])?.l()?;
+                        let bytes = env.auto_local(JByteArray::from(raw));
+                        if let Err(e) =
+                            Tls::add_root(&mut anchors, env.convert_byte_array(&bytes)?, custom)
+                        {
+                            return Ok(Err(e));
+                        }
+                    }
+                    if !custom {
+                        break;
                     }
                 }
                 Ok(Ok(anchors))
@@ -160,30 +201,35 @@ struct Android<'a, 'j> {
     host: Host<'a, 'j>,
     channel: Option<Channel>,
     stage: &'static str,
-    next_stop_check: Instant,
 }
 
 impl<'a, 'j> Android<'a, 'j> {
-    fn new(env: &'a mut JNIEnv<'j>, platform: GlobalRef) -> Self {
+    fn new(env: &'a mut JNIEnv<'j>, platform: GlobalRef, signal: Arc<Signal>) -> Self {
         Self {
-            host: Host { env, platform },
+            host: Host {
+                env,
+                platform,
+                signal,
+            },
             channel: None,
             stage: "SSL",
-            next_stop_check: Instant::now(),
         }
     }
 
     fn run(mut self, cfg: &Profile) -> Result<Option<Failure>> {
         let result = transport::run(cfg, &mut self);
         let error = result.err().map(|e| self.host.failure(self.stage, e));
-        let established = self.channel.as_ref().is_some_and(Channel::established);
+        let summary = self.channel.as_ref().and_then(Channel::diagnostic);
         if let Some(mut channel) = self.channel.take() {
             channel.close();
         }
         self.host.call("endAttempt")?;
         Ok(error.map(|message| Failure {
-            message,
-            established,
+            established: summary.is_some(),
+            message: match summary {
+                Some(stats) => format!("{message} · {stats}"),
+                None => message,
+            },
         }))
     }
 }
@@ -252,18 +298,14 @@ impl Transport for Android<'_, '_> {
         self.stage = "SSTP_REQUEST";
         Ok(cert)
     }
-    fn read_network(&mut self, buffer: &mut [u8]) -> Result<i32> {
-        let now = Instant::now();
-        if now >= self.next_stop_check {
-            if self.host.stopping()? {
-                return Ok(-2);
-            }
-            self.next_stop_check = now + Duration::from_millis(50);
+    fn read_network(&mut self, buffer: &mut [u8], timeout: Duration) -> Result<i32> {
+        if self.host.stopping()? {
+            return Ok(-2);
         }
         self.channel
             .as_mut()
             .ok_or(JNI_ERROR)?
-            .read(buffer, &mut self.host)
+            .read(buffer, &mut self.host, timeout)
     }
 }
 
@@ -289,7 +331,17 @@ mod host;
 fn supervise(env: &mut JNIEnv, platform: JObject, cfg: Profile) -> Result<()> {
     cfg.validate()?;
     let platform = env.new_global_ref(platform).map_err(|_| JNI_ERROR)?;
-    driver::supervise(&cfg, &mut Host { env, platform })
+    let signal = Signal::register()?;
+    env.call_method(&platform, "onControl", "(J)V", &[Value::Long(signal.id)])
+        .map_err(|_| JNI_ERROR)?;
+    driver::supervise(
+        &cfg,
+        &mut Host {
+            env,
+            platform,
+            signal,
+        },
+    )
 }
 
 #[no_mangle]

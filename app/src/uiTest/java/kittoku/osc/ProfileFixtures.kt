@@ -28,7 +28,13 @@ internal class ProfileStore(private val prefs: SharedPreferences) {
     val selected get() = prefs.getString(CURRENT_PROFILE, "").orEmpty()
     val names get() = prefs.all.keys.filter { it.startsWith("PROFILE.") }.map { it.removePrefix("PROFILE.") }
     fun load(name: String) = prefs.getString("PROFILE." + name, null)?.let {
-        deserializeProfile(it.toByteArray())?.getJSONObject("values")
+        deserializeProfile(Vault.open("PROFILE.$name", it))?.getJSONObject("values")
     }
     fun migrate(base: String) = NativeClient.migrate(prefs,base)
+}
+
+// Robolectric has no Android Keystore provider. Production has no software fallback.
+internal fun installTestKey() {
+    val field = Vault::class.java.getDeclaredField("cached").apply { isAccessible = true }
+    field.set(null, javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey())
 }

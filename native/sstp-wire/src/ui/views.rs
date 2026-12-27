@@ -6,6 +6,15 @@ use super::{
 };
 use jni::{errors::Result, objects::JObject};
 
+const METRICS: [&str; 7] = [
+    "elapsed",
+    "rx_rate",
+    "tx_rate",
+    "rx_bytes",
+    "tx_bytes",
+    "total_bytes",
+    "public_ip",
+];
 const FILL: i32 = -1;
 const WRAP: i32 = -2;
 const CENTER: i32 = 17;
@@ -279,6 +288,17 @@ impl<'j> Ui<'_, 'j> {
     fn metric(&mut self, key: &str, size: f32, bold: bool) -> Result<Local<'j>> {
         let label = self.label("", size, WHITE, bold)?;
         self.tag(&label, key)?;
+        if self.metrics.is_null() {
+            self.metrics = self.env.new_object_array(
+                METRICS.len() as i32,
+                "android/widget/TextView",
+                JObject::null(),
+            )?;
+        }
+        if let Some(index) = METRICS.iter().position(|tag| *tag == key) {
+            self.env
+                .set_object_array_element(&self.metrics, index as i32, &label)?;
+        }
         Ok(label)
     }
 
@@ -497,17 +517,15 @@ impl<'j> Ui<'_, 'j> {
         self.env.call_method(
             &self.activity,
             "install",
-            "(Landroid/view/View;Landroid/widget/ScrollView;Ljava/lang/String;Z)V",
+            "(Landroid/view/View;Landroid/widget/ScrollView;[Landroid/widget/TextView;Ljava/lang/String;I)V",
             &[
                 V::Object(&root),
                 V::Object(&scroll),
+                V::Object(&self.metrics),
                 V::Object(&page),
-                V::Bool(
-                    self.state
-                        .profile
-                        .flag("ROUTE_DO_SHOW_BACKGROUND_APPS")
-                        .into(),
-                ),
+                V::Int(if route.starts_with("apps:") && self.state.apps.is_none() {
+                    i32::from(self.state.profile.flag("ROUTE_DO_SHOW_BACKGROUND_APPS"))
+                } else {-1}),
             ],
         )?;
         Ok(())
@@ -520,34 +538,22 @@ impl<'j> Ui<'_, 'j> {
 pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeTick(
     mut env: jni::JNIEnv,
     activity: JObject,
-    content: JObject,
-    ms: i64,
+    labels: jni::objects::JObjectArray,
+    started: i64,
     ru: jni::sys::jboolean,
 ) -> i64 {
     let mut update = || -> Result<i64> {
         let mut fields = None;
-        let elapsed = ms.max(0);
-        for (index, key) in [
-            "elapsed",
-            "rx_rate",
-            "tx_rate",
-            "rx_bytes",
-            "tx_bytes",
-            "total_bytes",
-            "public_ip",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let tag = env.new_string(key)?;
-            let view = env
-                .call_method(
-                    &content,
-                    "findViewWithTag",
-                    "(Ljava/lang/Object;)Landroid/view/View;",
-                    &[V::Object(&tag)],
-                )?
-                .l()?;
+        let elapsed = if started < 0 {
+            0
+        } else {
+            env.call_static_method("android/os/SystemClock", "elapsedRealtime", "()J", &[])?
+                .j()?
+                .saturating_sub(started)
+                .max(0)
+        };
+        for (index, key) in METRICS.into_iter().enumerate() {
+            let view = env.get_object_array_element(&labels, index as i32)?;
             if view.is_null() {
                 if index == 0 {
                     return Ok(0);

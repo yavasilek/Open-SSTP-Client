@@ -64,6 +64,7 @@ class NativeUiTest {
     }
 
     @Before fun launch() {
+        kittoku.osc.preference.installTestKey()
         appPreferences(RuntimeEnvironment.getApplication()).edit().putBoolean(Updates.AUTO, false).apply()
         controller.setup()
         settle()
@@ -104,7 +105,7 @@ class NativeUiTest {
         edit("HOME_PASSWORD", "other")
         click("save")
         assertFalse(prefs.contains("PROFILE.Офис"))
-        assertEquals("pass word", prefs.getString("HOME_PASSWORD", null))
+        assertEquals("pass word", String(kittoku.osc.preference.Vault.open("HOME_PASSWORD", prefs.getString("HOME_PASSWORD","")!!)))
         click("home")
         assertFalse(checked("power:Дом:1"))
         assertFalse(checked("power:Дача"))
@@ -116,7 +117,7 @@ class NativeUiTest {
         confirm()
         assertNull(find("profile:Дом:1"))
         assertEquals("Дача", ProfileStore(prefs).selected)
-        assertEquals("other", prefs.getString("HOME_PASSWORD", null))
+        assertEquals("other", String(kittoku.osc.preference.Vault.open("HOME_PASSWORD", prefs.getString("HOME_PASSWORD","")!!)))
     }
 
     @Test fun draftSurvivesRotationWithoutChangingTheActiveProfile() {
@@ -315,12 +316,53 @@ class NativeUiTest {
         store.migrate("Профиль")
         assertEquals(listOf("Старый"), store.names)
         assertEquals("Старый", store.selected)
-        prefs.edit().remove("CURRENT_PROFILE").putString("HOME_PASSWORD","two").apply()
+        prefs.edit().remove("CURRENT_PROFILE").remove("sealed.v1/HOME_PASSWORD").putString("HOME_PASSWORD","two").apply()
         store.migrate("Профиль")
         store.migrate("Профиль")
         assertEquals(2, store.names.size)
         assertEquals("one", store.load("Старый")!!.getString("HOME_PASSWORD"))
         assertEquals("two", store.load(store.selected)!!.getString("HOME_PASSWORD"))
+    }
+
+    @Test fun reconcilePreservesAnActiveService() {
+        NativeClient.service(prefs,"created","")
+        try {
+            NativeClient.service(prefs,"start","")
+            NativeClient.service(prefs,"reconcile","")
+            assertTrue(prefs.getBoolean("ROOT_STATE",false))
+        } finally { NativeClient.service(prefs,"stop","") }
+        assertFalse(prefs.getBoolean("ROOT_STATE",true))
+    }
+
+    @Test fun failedEncryptionLeavesLegacyPreferencesIntact() {
+        val field = kittoku.osc.preference.Vault::class.java.getDeclaredField("cached").apply { isAccessible = true }
+        val original = field.get(null)
+        prefs.edit().clear().putString("HOME_HOSTNAME","vpn.example")
+            .putString("HOME_PASSWORD","legacy").putString("PROXY_PASSWORD","proxy").apply()
+        val before = prefs.all
+        try {
+            field.set(null, javax.crypto.spec.SecretKeySpec(ByteArray(3), "AES"))
+            assertThrows(kittoku.osc.preference.StorageFailure::class.java) { NativeClient.migrate(prefs, "Home") }
+            assertEquals(before, prefs.all)
+        } finally { field.set(null, original) }
+    }
+
+    @Test fun migrationProtectsBothPasswordsAndRejectsRecordSwaps() {
+        val secret = "private-密🔐"
+        val profile = """{"stringSetting":{"HOME_HOSTNAME":"vpn.example","HOME_PASSWORD":"$secret"}}"""
+        prefs.edit().putString("PROFILE.Home",profile).putString("CURRENT_PROFILE","Home")
+            .putString("HOME_PASSWORD",secret).putString("PROXY_PASSWORD","proxy-secret").apply()
+        NativeClient.migrate(prefs, "Home")
+        val sealed = prefs.all
+        assertFalse(sealed.toString().contains(secret))
+        assertFalse(sealed.toString().contains("proxy-secret"))
+        assertEquals(secret, ProfileStore(prefs).load("Home")!!.getString("HOME_PASSWORD"))
+        NativeClient.migrate(prefs, "Home")
+        assertEquals(sealed, prefs.all)
+        val proxy = prefs.getString("PROXY_PASSWORD", "")!!
+        prefs.edit().putString("HOME_PASSWORD",proxy).apply()
+        assertThrows(kittoku.osc.preference.StorageFailure::class.java) { TestClient.snapshot(prefs) }
+        assertEquals(proxy,prefs.getString("HOME_PASSWORD",""))
     }
 
     @Test fun settingsDialogsAndAppNavigation() {
@@ -468,6 +510,9 @@ class NativeUiTest {
         val result = run()
         assertEquals("ready", result)
         assertEquals("abc", target.readText())
+        assertEquals("notify", run("work:check"))
+        run("cleanup")
+        assertTrue(target.isFile)
         platform.network = false
         assertEquals("verified", run("verify"))
         assertEquals("1.10.5", run("ready"))
@@ -483,6 +528,10 @@ class NativeUiTest {
         NativeClient.service(prefs, "stop", "")
         // Offline revalidation on disconnect. The platform forbids any network operation.
         assertEquals("verified", run("resume"))
+        assertEquals("1.10.5", run("work:resume"))
+        prefs.edit().putBoolean("ROOT_STATE", true).apply()
+        assertEquals("", run("work:resume"))
+        NativeClient.service(prefs, "stop", "")
         assertEquals("1.10.5", run("deliver"))
         run("submitted")
         assertEquals("", run("resume"))

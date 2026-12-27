@@ -127,7 +127,11 @@ fn verified_tls12_and_tls13_records_return_exact_leaf_for_sstp_binding() {
         channel.send(b"ping", &mut platform).unwrap();
         let mut buf = [0; 16];
         let start = Instant::now();
-        while channel.read(&mut buf, &mut platform).unwrap() == 0 {
+        while channel
+            .read(&mut buf, &mut platform, std::time::Duration::from_secs(1))
+            .unwrap()
+            == 0
+        {
             assert!(start.elapsed() < Duration::from_secs(3));
         }
         assert_eq!(&buf[..4], b"pong");
@@ -280,7 +284,13 @@ fn native_loop_moves_tun_datagrams_in_both_directions() {
     let mut offset = 0;
     let start = Instant::now();
     while offset < buf.len() {
-        let n = channel.read(&mut buf[offset..], &mut platform).unwrap();
+        let n = channel
+            .read(
+                &mut buf[offset..],
+                &mut platform,
+                std::time::Duration::from_secs(1),
+            )
+            .unwrap();
         assert!(n >= 0 && start.elapsed() < Duration::from_secs(3));
         offset += n as usize;
     }

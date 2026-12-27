@@ -15,7 +15,7 @@ const LATEST: &str = "https://api.github.com/repositories/1487729565/releases/la
 const MAX_APK: usize = 32 * 1024 * 1024;
 const DAY: i64 = 86_400_000;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Policy {
     pub installed: String,
     pub version: String,
@@ -212,25 +212,27 @@ fn execute(platform: &mut impl Platform, req: Request) -> Result<Value, Error> {
     } else {
         fetch(platform, &p, &req.directory, &target)?
     };
-    // Limit cleanup to this updater's versioned files in the private cache.
-    if let Ok(entries) = fs::read_dir(&req.directory) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path != target
-                && path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .and_then(|s| s.strip_suffix(".apk"))
-                    .and_then(version)
-                    .is_some()
-            {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
+    cleanup_installed(&req.directory, &req.installed);
     Ok(json!({"status":"ready","version":p.version,"hash":hash}))
 }
 
+// Never delete a newer download awaiting installation.
+pub fn cleanup_installed(directory: &Path, installed: &str) {
+    let (Some(current), Ok(entries)) = (version(installed), fs::read_dir(directory)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.strip_suffix(".apk"))
+            .and_then(version)
+            .is_some_and(|v| v <= current)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
 pub fn run(platform: &mut impl Platform, req: Request) -> Value {
     let result = execute(platform, req);
     result.unwrap_or_else(|err| {
@@ -243,6 +245,28 @@ pub fn run(platform: &mut impl Platform, req: Request) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_only_removes_installed_versions() {
+        let dir = std::env::temp_dir().join(format!("osc-cache-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let files = [
+            "1.10.11.apk",
+            "1.10.12.apk",
+            "1.10.13.apk",
+            "pending.apk",
+            "other.apk",
+            "1.0.0.zip",
+        ];
+        for name in files {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        cleanup_installed(&dir, "1.10.12");
+        for (i, name) in files.iter().enumerate() {
+            assert_eq!(dir.join(name).exists(), i >= 2);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn requires_exactly_one_sha256_for_the_selected_abi() {

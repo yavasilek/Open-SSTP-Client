@@ -9,6 +9,10 @@ import kittoku.osc.service.NOTIFICATION_ERROR_ID
 import kittoku.osc.service.NOTIFICATION_RECONNECT_ID
 import kittoku.osc.service.SstpVpnService
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
+import android.net.NetworkCapabilities
 import android.content.pm.PackageManager
 import android.os.ParcelFileDescriptor
 import kittoku.osc.terminal.PlatformFailure
@@ -26,16 +30,23 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
     private var observer: NetworkObserver? = null
     private var vpn: ParcelFileDescriptor? = null
 
+    @Volatile private var control = 0L
+    private val networks = service.getSystemService(ConnectivityManager::class.java)
+    private var underlay: ConnectivityManager.NetworkCallback? = null
+
     fun start() {
         thread(name = "SSTP-service") {
             try {
                 NativeClient.run(this, prefs)?.let { onNotice(it, false) }
+            } catch (_: kittoku.osc.preference.StorageFailure) {
+                onNotice(service.getString(kittoku.osc.R.string.storage_failure), false)
             } catch (e: Exception) {
                 onNotice("VPN: " + errorDetail(e), false)
             } catch (_: LinkageError) {
                 onNotice("VPN: Rust library unavailable", false)
             } finally {
                 endAttempt()
+                underlay?.let { runCatching { networks.unregisterNetworkCallback(it) } }
                 finished = true
                 service.close()
             }
@@ -58,7 +69,8 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
         return !stopping && service.protect(fd)
     }
 
-    override fun trustedCertificates(directory: String) = certificates.load(directory)
+    override fun certificateFiles(directory: String) = certificates.files(directory)
+    override fun trustedCertificates(uri: String) = certificates.load(uri)
 
     override fun onUntrustedCertificate(der: ByteArray) = certificates.offerDownload(der)
 
@@ -82,7 +94,23 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
         return fd.fd
     }
 
-    override fun isStopping() = stopping
+    override fun onControl(id: Long) {
+        control = id
+        if (stopping) return NativeClient.signal(id, 0, -1)
+        val request = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                NativeClient.signal(id, network.networkHandle, when {
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> 0
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 2
+                    else -> 1
+                })
+            }
+            override fun onLost(network: Network) = NativeClient.signal(id, network.networkHandle, 0)
+        }
+        runCatching { networks.registerNetworkCallback(request, callback) }.onSuccess { underlay = callback }
+    }
 
     override fun endAttempt() {
         observer?.close()
@@ -93,6 +121,7 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
 
     fun disconnect() {
         stopping = true
+        NativeClient.signal(control, 0, -1)
         // The Rust loop normally exits on its next poll. A stalled OS DNS
         // resolver or document provider must not keep the service foregrounded.
         Handler(Looper.getMainLooper()).postDelayed({
@@ -102,5 +131,6 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
 
     fun onServiceDestroyed() {
         stopping = true
+        NativeClient.signal(control, 0, -1)
     }
 }

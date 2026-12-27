@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // Single-process guard. The service is briefly absent between two profiles.
 // Never persist this flag across process death.
 static SWITCHING: AtomicBool = AtomicBool::new(false);
+// Process death clears this guard even when preferences retain stale flags.
+static RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub fn switching() -> bool {
     SWITCHING.load(Ordering::Acquire)
@@ -47,15 +49,33 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_service(
     let result = (|| -> Result<jstring> {
         let event = text(&mut env, event.into())?;
         let detail = text(&mut env, detail.into())?;
-        let mut p = Prefs::read(&mut env, &prefs)?;
-        let patch = transition(
-            &event,
-            p.flag("ROOT_STATE", false)?,
-            p.flag("TUNNEL_ESTABLISHED", false)?,
-            &detail,
-        );
-        let dir = if event == "start" && p.flag("LOG_DO_SAVE_LOG", false)? {
-            Some(p.string("LOG_DIR")?.unwrap_or_default())
+        match event.as_str() {
+            "created" => {
+                RUNNING.store(true, Ordering::Release);
+                return Ok(std::ptr::null_mut());
+            }
+            "reconcile" if RUNNING.load(Ordering::Acquire) => return Ok(std::ptr::null_mut()),
+            "stop" => RUNNING.store(false, Ordering::Release),
+            _ => (),
+        }
+        let (active, established) = if event == "reconcile" {
+            let mut p = Prefs::read(&mut env, &prefs)?;
+            (
+                p.flag("ROOT_STATE", false)?,
+                p.flag("TUNNEL_ESTABLISHED", false)?,
+            )
+        } else {
+            (false, false)
+        };
+        let patch = transition(&event, active, established, &detail);
+        let dir = if event == "start"
+            && crate::prefs::boolean(&mut env, &prefs, "LOG_DO_SAVE_LOG", false)?
+        {
+            Some(
+                Prefs::read(&mut env, &prefs)?
+                    .string("LOG_DIR")?
+                    .unwrap_or_default(),
+            )
         } else {
             None
         };

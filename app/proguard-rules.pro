@@ -37,3 +37,5 @@
 -keepclassmembers class * implements kittoku.osc.io.NativePlatform {
     public <methods>;
 }
+
+-keep class kittoku.osc.preference.Vault { public static <methods>; }

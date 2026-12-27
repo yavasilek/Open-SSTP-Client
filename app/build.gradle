@@ -10,11 +10,11 @@ android {
     ndkVersion '27.3.13750724'
 
     defaultConfig {
-        applicationId "kittoku.osc"
+        applicationId "io.github.yavasilek.sstp"
         minSdk 23
         targetSdk 36
-        versionCode 63
-        versionName "1.10.11"
+        versionCode 64
+        versionName "1.10.12"
 
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
@@ -93,7 +93,7 @@ tasks.withType(Test).configureEach {
 }
 
 dependencies {
-    implementation 'androidx.core:core-ktx:1.16.0'
+    implementation 'androidx.core:core:1.16.0'
     implementation "androidx.documentfile:documentfile:1.1.0"
     implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
     testImplementation 'junit:junit:4.13.2'

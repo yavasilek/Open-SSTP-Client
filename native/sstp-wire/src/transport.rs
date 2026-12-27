@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 pub trait Transport: Output {
     fn connect(&mut self, host: &str, port: i32) -> Result<()>;
     fn start_tls(&mut self, cfg: &Profile) -> Result<Vec<u8>>;
-    fn read_network(&mut self, buffer: &mut [u8]) -> Result<i32>;
+    fn read_network(&mut self, buffer: &mut [u8], timeout: Duration) -> Result<i32>;
 }
 
 pub const IO_SIZE: usize = 16384;
@@ -27,7 +27,10 @@ fn http_response(io: &mut impl Transport, leftover: &mut Vec<u8>) -> Result<u16>
         }
         let offset = leftover.len();
         leftover.resize(offset + IO_SIZE, 0);
-        let count = io.read_network(&mut leftover[offset..])?;
+        let count = io.read_network(
+            &mut leftover[offset..],
+            deadline.saturating_duration_since(Instant::now()),
+        )?;
         match count {
             STOP => return Err("VPN: Stopped"),
             EOF => return Err("HTTP: Incomplete response"),
@@ -134,7 +137,8 @@ pub fn run(cfg: &Profile, io: &mut impl Transport) -> Result<()> {
         }
         end -= used;
         session.tick(now, io)?;
-        match io.read_network(&mut pending[end..end + IO_SIZE])? {
+        let wait = session.next_wait(start.elapsed().as_millis() as u64);
+        match io.read_network(&mut pending[end..end + IO_SIZE], wait)? {
             STOP => {
                 io.send(&control(6))?;
                 return Ok(());

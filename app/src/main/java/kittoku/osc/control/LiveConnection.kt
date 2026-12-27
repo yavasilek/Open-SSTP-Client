@@ -17,8 +17,7 @@ internal class LiveConnection {
         val current = AtomicReference<LiveConnection?>()
     }
 
-    private val started = SystemClock.elapsedRealtime()
-    val elapsedMs get() = SystemClock.elapsedRealtime() - started
+    val started = SystemClock.elapsedRealtime()
     @Volatile private var exit: Binding? = null
 
     fun bind(network: Network, properties: LinkProperties, prefs: SharedPreferences, initial: ByteArray) {

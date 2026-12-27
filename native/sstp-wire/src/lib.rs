@@ -25,6 +25,7 @@ mod tunnel;
 mod ui;
 mod update;
 mod updater;
+mod wake;
 mod wire;
 
 type Result<T> = std::result::Result<T, &'static str>;

@@ -12,6 +12,14 @@ use jni::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+const VAULT: &str = "kittoku/osc/preference/Vault";
+fn protect(key: &str) -> bool {
+    matches!(key, "HOME_PASSWORD" | "PROXY_PASSWORD") || key.starts_with(SAVED)
+}
+fn marker(key: &str) -> String {
+    format!("sealed.v1/{key}")
+}
+
 pub fn text(env: &mut JNIEnv, value: JObject) -> Result<String> {
     Ok(env.get_string(&JString::from(value))?.into())
 }
@@ -40,6 +48,16 @@ pub fn checked<T: Default>(env: &mut JNIEnv, result: Result<T>) -> T {
     })
 }
 
+pub fn boolean(env: &mut JNIEnv, prefs: &JObject, key: &str, default: bool) -> Result<bool> {
+    let name = env.new_string(key)?;
+    env.call_method(
+        prefs,
+        "getBoolean",
+        "(Ljava/lang/String;Z)Z",
+        &[V::Object(&name), V::Bool(default.into())],
+    )?
+    .z()
+}
 pub struct Prefs<'a, 'j> {
     env: &'a mut JNIEnv<'j>,
     map: JObject<'j>,
@@ -51,6 +69,12 @@ impl<'a, 'j> Prefs<'a, 'j> {
             .call_method(prefs, "getAll", "()Ljava/util/Map;", &[])?
             .l()?;
         Ok(Self { env, map })
+    }
+    pub fn into_map(self) -> JObject<'j> {
+        self.map
+    }
+    pub fn from_map(env: &'a mut JNIEnv<'j>, map: JObject<'j>) -> Self {
+        Self { env, map }
     }
     fn get(&mut self, key: &str) -> Result<JObject<'j>> {
         let name = self.env.auto_local(self.env.new_string(key)?);
@@ -67,6 +91,32 @@ impl<'a, 'j> Prefs<'a, 'j> {
         let obj = self.get(key)?;
         if obj.is_null() || !self.env.is_instance_of(&obj, "java/lang/String")? {
             return Ok(None);
+        }
+        if protect(key) && self.flag(&marker(key), false)? {
+            return self
+                .env
+                .with_local_frame(8, |env| -> Result<Option<String>> {
+                    let field = env.new_string(key)?;
+                    let bytes = env
+                        .call_static_method(
+                            VAULT,
+                            "open",
+                            "(Ljava/lang/String;Ljava/lang/String;)[B",
+                            &[V::Object(&field), V::Object(&obj)],
+                        )?
+                        .l()?;
+                    let bytes = jni::objects::JByteArray::from(bytes);
+                    let raw = env.convert_byte_array(&bytes)?;
+                    env.call_static_method(
+                        "java/util/Arrays",
+                        "fill",
+                        "([BB)V",
+                        &[V::Object(&bytes), V::Byte(0)],
+                    )?;
+                    String::from_utf8(raw)
+                        .map(Some)
+                        .map_err(|_| jni::errors::Error::NullPtr("Invalid credential encoding"))
+                });
         }
         let str = self.env.auto_local(JString::from(obj));
         let value = self.env.get_string(&str)?.into();
@@ -151,6 +201,24 @@ pub fn apply(env: &mut JNIEnv, prefs: &JObject, patch: &Value) -> Result<()> {
         env.with_local_frame(12, |env| -> Result<()> {
             let k = env.new_string(key)?;
             let k = V::Object(&k);
+            if protect(key) {
+                let flag = env.new_string(marker(key))?;
+                if value.is_null() {
+                    env.call_method(
+                        &editor,
+                        "remove",
+                        "(Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;",
+                        &[V::Object(&flag)],
+                    )?;
+                } else {
+                    env.call_method(
+                        &editor,
+                        "putBoolean",
+                        "(Ljava/lang/String;Z)Landroid/content/SharedPreferences$Editor;",
+                        &[V::Object(&flag), V::Bool(1)],
+                    )?;
+                }
+            }
             let (method, ty, arg);
             let object;
             match value {
@@ -171,7 +239,18 @@ pub fn apply(env: &mut JNIEnv, prefs: &JObject, patch: &Value) -> Result<()> {
                 Value::String(s) => {
                     method = "putString";
                     ty = "Ljava/lang/String;";
-                    object = JObject::from(env.new_string(s)?);
+                    object = if protect(key) {
+                        let raw = env.byte_array_from_slice(s.as_bytes())?;
+                        env.call_static_method(
+                            VAULT,
+                            "seal",
+                            "(Ljava/lang/String;[B)Ljava/lang/String;",
+                            &[k, V::Object(&raw)],
+                        )?
+                        .l()?
+                    } else {
+                        JObject::from(env.new_string(s)?)
+                    };
                     arg = V::Object(&object)
                 }
                 Value::Array(list) => {
@@ -237,17 +316,41 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_migrate(
     let result = (|| -> Result<()> {
         let label = text(&mut env, label.into())?;
         let mut store = Prefs::read(&mut env, &prefs)?;
-        if store.string("CURRENT_PROFILE")?.is_some() {
-            return Ok(());
-        }
+        let mut patch = serde_json::json!({});
+        let legacy = store.string("CURRENT_PROFILE")?.is_none();
         let mut records = BTreeMap::new();
         for name in store.names()? {
-            if let Some(raw) = store.string(&format!("{SAVED}{name}"))? {
-                records.insert(name, raw);
+            let key = format!("{SAVED}{name}");
+            let plain = !store.flag(&marker(&key), false)?;
+            if legacy || plain {
+                if let Some(raw) = store.string(&key)? {
+                    if legacy {
+                        records.insert(name, raw.clone());
+                    }
+                    if plain {
+                        patch[key] = Value::String(raw);
+                    }
+                }
             }
         }
-        let patch = storage::migrate(label, store.profile()?.preferences(), records)
-            .map_err(|_| jni::errors::Error::NullPtr("migration"))?;
+        for key in ["HOME_PASSWORD", "PROXY_PASSWORD"] {
+            if !store.flag(&marker(key), false)? {
+                if let Some(value) = store.string(key)? {
+                    patch[key] = Value::String(value);
+                }
+            }
+        }
+        if legacy {
+            let migrated = storage::migrate(label, store.profile()?.preferences(), records)
+                .map_err(|_| jni::errors::Error::NullPtr("migration"))?;
+            if let (Some(fields), Value::Object(changes)) = (patch.as_object_mut(), migrated) {
+                fields.extend(changes);
+            }
+        }
+        if patch.as_object().is_none_or(|p| p.is_empty()) {
+            return Ok(());
+        }
+        // A single editor is applied only after every seal has succeeded.
         apply(&mut env, &prefs, &patch)
     })();
     checked(&mut env, result)

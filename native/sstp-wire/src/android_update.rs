@@ -85,7 +85,7 @@ impl crate::updater::Platform for Updates<'_, '_> {
 }
 
 fn enabled(env: &mut JNIEnv, prefs: &JObject) -> Result<bool> {
-    Prefs::read(env, prefs)?.flag("AUTO_UPDATE", true)
+    prefs::boolean(env, prefs, "AUTO_UPDATE", true)
 }
 fn clear(env: &mut JNIEnv, prefs: &JObject, state: &str) -> Result<()> {
     apply(
@@ -103,6 +103,10 @@ fn action<'j>(
     mut policy: Policy,
     arm64: bool,
 ) -> Result<String> {
+    if name == "cleanup" {
+        updater::cleanup_installed(&policy.directory, &policy.installed);
+        return Ok(String::new());
+    }
     let switching = crate::android_service::switching();
     let mut p = Prefs::read(env, prefs)?;
     policy.version = p.string("UPDATE_VERSION")?.unwrap_or_default();
@@ -262,7 +266,31 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_update<'j>(
                 .j()?,
             ..Default::default()
         };
-        let response = action(&mut env, &prefs, platform, &name, policy, arm64 != 0)?;
+        let response = if let Some(work) = name.strip_prefix("work:") {
+            // Re-read live VPN and consent state after any blocking download.
+            let stage = action(&mut env, &prefs, platform, work, policy.clone(), arm64 != 0)?;
+            match stage.as_str() {
+                "current" | "invalid" => "cancel".into(),
+                "ready" | "verified" => {
+                    let version = action(
+                        &mut env,
+                        &prefs,
+                        JObject::null(),
+                        "deliver",
+                        policy,
+                        arm64 != 0,
+                    )?;
+                    if version.is_empty() {
+                        "notify".into()
+                    } else {
+                        version
+                    }
+                }
+                _ => String::new(),
+            }
+        } else {
+            action(&mut env, &prefs, platform, &name, policy, arm64 != 0)?
+        };
         Ok(env.new_string(response)?.into_raw())
     })();
     prefs::checked(&mut env, result)

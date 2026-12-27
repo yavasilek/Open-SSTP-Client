@@ -40,7 +40,7 @@ impl Transport for Peer {
         self.tls = true;
         Ok(vec![0x30, 0])
     }
-    fn read_network(&mut self, buf: &mut [u8]) -> Result<i32> {
+    fn read_network(&mut self, buf: &mut [u8], _: std::time::Duration) -> Result<i32> {
         let Some(next) = self.input.pop_front() else {
             return Ok(-2);
         };

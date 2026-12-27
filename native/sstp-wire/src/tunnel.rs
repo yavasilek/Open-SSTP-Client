@@ -7,7 +7,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, RawFd},
 };
 
-pub struct Tunnel(File);
+pub struct Tunnel(File, bool);
 
 impl Tunnel {
     pub fn duplicate(fd: RawFd) -> Result<Self> {
@@ -18,7 +18,14 @@ impl Tunnel {
             return Err("VPN: Invalid tunnel descriptor");
         }
         // SAFETY: the successful duplicate has no other owner.
-        Ok(Self(unsafe { File::from_raw_fd(owned) }))
+        let file = unsafe { File::from_raw_fd(owned) };
+        // SAFETY: the duplicate is valid for this call.
+        let flags = unsafe { libc::fcntl(owned, libc::F_GETFL) };
+        Ok(Self(file, flags >= 0 && flags & libc::O_NONBLOCK != 0))
+    }
+
+    pub fn nonblocking(&self) -> bool {
+        self.1
     }
 
     fn ready(&self, events: libc::c_short) -> Result<bool> {

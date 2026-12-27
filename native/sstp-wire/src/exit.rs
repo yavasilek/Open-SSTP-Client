@@ -5,6 +5,7 @@ use std::sync::Mutex;
 pub const LIMIT: i32 = 64;
 pub const V4: u8 = 1;
 pub const V6: u8 = 2;
+const REFRESH_MS: i64 = 300_000;
 const RETRY_MS: i64 = 30_000;
 const IPV4_URL: &str = "https://api.ipify.org/";
 const IPV6_URL: &str = "https://api6.ipify.org/";
@@ -65,6 +66,14 @@ impl Lookup {
 
     pub fn poll(&mut self, generation: i64, now: i64) -> Step {
         if let Some(url) = self.url.filter(|_| generation == self.generation) {
+            // Only a visible, enabled IP field calls poll.
+            if !self.pending
+                && now >= self.retry_at
+                && (self.address.is_some() || self.attempts >= 2)
+            {
+                self.address = None;
+                self.attempts = 0;
+            }
             if let Some(ip) = &self.address {
                 return Step::Show(ip.clone());
             }
@@ -88,6 +97,9 @@ impl Lookup {
         self.retry_at = now.saturating_add(RETRY_MS);
         self.address = crate::status::public_ip(data)
             .filter(|ip| ip.contains(':') == (self.url == Some(IPV6_URL)));
+        if self.address.is_some() || self.attempts >= 2 {
+            self.retry_at = now.saturating_add(REFRESH_MS)
+        }
     }
 }
 
@@ -105,6 +117,10 @@ mod tests {
         assert_eq!(probe.poll(id, 1000), Step::Show("…".into()));
         probe.complete(id, 1500, b"8.8.8.8");
         assert_eq!(probe.poll(id, 65000), Step::Show("8.8.8.8".into()));
+        assert_eq!(probe.poll(id, 301499), Step::Show("8.8.8.8".into()));
+        assert_eq!(probe.poll(id, 301500), Step::Fetch(IPV4_URL));
+        probe.complete(id, 301600, b"1.1.1.1");
+        assert_eq!(probe.poll(id, 301700), Step::Show("1.1.1.1".into()));
         assert_eq!(probe.bind(id, 0, 0), 0);
         assert_eq!(probe.poll(id, 66000), Step::Show("—".into()));
     }

@@ -98,6 +98,16 @@ impl<'a> Session<'a> {
         )?)
     }
 
+    pub fn next_wait(&self, now: u64) -> std::time::Duration {
+        let due = match self.phase {
+            Phase::Online => (self.last_sstp + if self.pending_sstp_echo { 40000 } else { 20000 })
+                .min(self.last_ppp + if self.pending_ppp_echo { 40000 } else { 20000 }),
+            Phase::Configure(_) => self.deadline.min(self.next_retry),
+            Phase::Connect if self.attempts < 3 => self.deadline.min(self.next_retry),
+            _ => self.deadline,
+        };
+        std::time::Duration::from_millis(due.saturating_sub(now))
+    }
     pub fn tick(&mut self, now: u64, out: &mut impl Output) -> Result<()> {
         if self.phase != Phase::Online && now >= self.deadline {
             return Err(match self.phase {

@@ -38,6 +38,14 @@ impl Meter {
         self.sent.fetch_add(bytes as u64, Relaxed);
     }
 
+    pub fn diagnostic(&self, seconds: u64) -> String {
+        format!(
+            "{}s · RX {} · TX {}",
+            seconds,
+            quantity(self.received.load(Relaxed), false, false),
+            quantity(self.sent.load(Relaxed), false, false)
+        )
+    }
     fn sample(&self, ms: u64, ru: bool) -> [String; 6] {
         let bytes = [self.received.load(Relaxed), self.sent.load(Relaxed)];
         let mut prev = self.previous.lock().unwrap_or_else(|e| e.into_inner());
@@ -107,6 +115,13 @@ fn quantity(value: u64, rate: bool, ru: bool) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn disconnect_report_contains_only_uptime_and_counters() {
+        let m = Meter::default();
+        m.received(1299);
+        m.sent(100);
+        assert_eq!(m.diagnostic(123), "123s · RX 1.2 kB · TX 100 B");
+    }
     #[test]
     fn separates_directions_and_measures_actual_intervals() {
         let meter = Meter::default();

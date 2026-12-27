@@ -18,15 +18,24 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_MS: i32 = 200;
+
 const WRITE_ERROR: &str = "SSL: Socket write failed";
 
 pub trait SocketControl {
     fn protect(&mut self, fd: RawFd) -> Result<()>;
     fn check_cancelled(&mut self) -> Result<()>;
+    fn wake_fd(&self) -> RawFd {
+        -1
+    }
 }
 
-fn poll(socket: RawFd, events: libc::c_short, tun: Option<RawFd>) -> Result<(libc::c_short, bool)> {
+fn poll(
+    socket: RawFd,
+    events: libc::c_short,
+    tun: Option<RawFd>,
+    wake: RawFd,
+    timeout: Duration,
+) -> Result<(libc::c_short, bool)> {
     let mut fds = [
         libc::pollfd {
             fd: socket,
@@ -38,15 +47,24 @@ fn poll(socket: RawFd, events: libc::c_short, tun: Option<RawFd>) -> Result<(lib
             events: libc::POLLIN,
             revents: 0,
         },
+        libc::pollfd {
+            fd: wake,
+            events: libc::POLLIN,
+            revents: 0,
+        },
     ];
-    // SAFETY: fds contains exactly two initialized pollfds. Owners are kept
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    // SAFETY: fds contains exactly three initialized pollfds. Owners are kept
     // alive by the caller. A negative descriptor is ignored by poll.
-    let count = unsafe { libc::poll(fds.as_mut_ptr(), 2, POLL_MS) };
+    let count = unsafe { libc::poll(fds.as_mut_ptr(), 3, ms) };
     if count < 0 {
         if io::Error::last_os_error().kind() == ErrorKind::Interrupted {
             return Ok((0, false));
         }
         return Err("VPN: Socket poll failed");
+    }
+    if fds[2].revents != 0 {
+        return Err("VPN: Interrupted");
     }
     if fds[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
         return Err("VPN: Tunnel closed");
@@ -61,9 +79,37 @@ fn blocked(e: &io::Error) -> bool {
     matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
 
+// Reuse idle TLS input space without waiting for the next TUN datagram.
+fn batch(
+    tun: &mut Tunnel,
+    buf: &mut [u8],
+    mtu: usize,
+    v4: bool,
+    v6: bool,
+) -> Result<(usize, usize)> {
+    let (mut used, mut bytes) = (0, 0);
+    for _ in 0..8 {
+        let Some(slot) = buf.get_mut(used..used + 8 + mtu) else {
+            break;
+        };
+        let Some(n) = tun.read_ready(&mut slot[8..])? else {
+            break;
+        };
+        if transport::wrap_ip(&mut slot[..8 + n], v4, v6)? {
+            used += 8 + n;
+            bytes += n;
+        }
+        if !tun.nonblocking() {
+            break;
+        }
+    }
+    Ok((used, bytes))
+}
+
 struct Interface {
     tun: Tunnel,
     meter: Arc<Meter>,
+    since: Instant,
     mtu: usize,
     ipv4: bool,
     ipv6: bool,
@@ -102,7 +148,15 @@ impl Channel {
                     if start.elapsed() >= TIMEOUT {
                         return Err("SSL: TCP connection timed out");
                     }
-                    if poll(sock.as_raw_fd(), libc::POLLOUT, None)?.0 != 0 {
+                    if poll(
+                        sock.as_raw_fd(),
+                        libc::POLLOUT,
+                        None,
+                        platform.wake_fd(),
+                        TIMEOUT.saturating_sub(start.elapsed()),
+                    )?
+                    .0 != 0
+                    {
                         break;
                     }
                 }
@@ -130,6 +184,7 @@ impl Channel {
         self.interface = Some(Interface {
             tun: Tunnel::duplicate(fd)?,
             meter: Meter::start(),
+            since: Instant::now(),
             mtu,
             ipv4: plan.addresses.iter().any(|(ip, _)| ip.is_ipv4()),
             ipv6: plan.addresses.iter().any(|(ip, _)| ip.is_ipv6()),
@@ -137,8 +192,9 @@ impl Channel {
         Ok(())
     }
 
-    pub fn established(&self) -> bool {
-        self.interface.is_some()
+    pub fn diagnostic(&self) -> Option<String> {
+        let iface = self.interface.as_ref()?;
+        Some(iface.meter.diagnostic(iface.since.elapsed().as_secs()))
     }
 
     pub fn deliver(&mut self, packet: &[u8]) -> Result<()> {
@@ -201,7 +257,15 @@ impl Channel {
             } else {
                 libc::POLLIN
             };
-            if poll(self.tcp.as_raw_fd(), events, None)?.0 == 0 {
+            if poll(
+                self.tcp.as_raw_fd(),
+                events,
+                None,
+                platform.wake_fd(),
+                TIMEOUT.saturating_sub(start.elapsed()),
+            )?
+            .0 == 0
+            {
                 continue;
             }
             if events == libc::POLLOUT {
@@ -231,7 +295,13 @@ impl Channel {
                 Ok(0) => return Err("PROXY: Socket closed"),
                 Ok(n) => data = &data[n..],
                 Err(e) if blocked(&e) => {
-                    poll(self.tcp.as_raw_fd(), libc::POLLOUT, None)?;
+                    poll(
+                        self.tcp.as_raw_fd(),
+                        libc::POLLOUT,
+                        None,
+                        platform.wake_fd(),
+                        TIMEOUT.saturating_sub(start.elapsed()),
+                    )?;
                 }
                 Err(_) => return Err("PROXY: Socket write failed"),
             }
@@ -239,7 +309,12 @@ impl Channel {
         Ok(())
     }
 
-    pub fn read(&mut self, buf: &mut [u8], platform: &mut impl SocketControl) -> Result<i32> {
+    pub fn read(
+        &mut self,
+        buf: &mut [u8],
+        platform: &mut impl SocketControl,
+        timeout: Duration,
+    ) -> Result<i32> {
         if let Some(tls) = &mut self.tls {
             match tls.connection.reader().read(buf) {
                 Ok(0) => return Ok(-1),
@@ -264,7 +339,14 @@ impl Channel {
             .as_ref()
             .filter(|_| !writing)
             .map(|t| t.tun.fd());
-        let (ready, outgoing) = poll(self.tcp.as_raw_fd(), events, tun)?;
+        let wait = self.stalled.map_or(timeout, |s| {
+            timeout.min(TIMEOUT.saturating_sub(s.elapsed()))
+        });
+        let (ready, outgoing) =
+            match poll(self.tcp.as_raw_fd(), events, tun, platform.wake_fd(), wait) {
+                Err("VPN: Interrupted") => return Ok(-2),
+                result => result?,
+            };
         if writing {
             self.flush_tls()?;
         }
@@ -281,14 +363,18 @@ impl Channel {
             }
         }
         if let Some(iface) = self.interface.as_mut().filter(|_| outgoing) {
-            let mut frame = [0; 2008];
-            if let Some(n) = iface.tun.read_ready(&mut frame[8..8 + iface.mtu])? {
-                let packet = &mut frame[..8 + n];
-                if transport::wrap_ip(packet, iface.ipv4, iface.ipv6)? {
-                    self.send(packet, platform)?;
-                    if let Some(iface) = &self.interface {
-                        iface.meter.sent(n);
-                    }
+            let mut fallback;
+            let scratch = if buf.len() < iface.mtu + 8 {
+                fallback = [0; 2008];
+                &mut fallback[..]
+            } else {
+                buf
+            };
+            let (used, bytes) = batch(&mut iface.tun, scratch, iface.mtu, iface.ipv4, iface.ipv6)?;
+            if used > 0 {
+                self.send(&scratch[..used], platform)?;
+                if let Some(iface) = &self.interface {
+                    iface.meter.sent(bytes);
                 }
             }
         }
@@ -302,6 +388,58 @@ impl Channel {
                 tls.connection.send_close_notify();
                 let _ = self.flush_tls();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixDatagram;
+    #[test]
+    fn bursts_preserve_datagram_boundaries_and_are_bounded() {
+        let (a, b) = UnixDatagram::pair().unwrap();
+        b.set_nonblocking(true).unwrap();
+        let mut tun = Tunnel::duplicate(b.as_raw_fd()).unwrap();
+        let mut frame = [0; 20];
+        frame[0] = 0x45;
+        frame[3] = 20;
+        for n in 0..9 {
+            frame[19] = n;
+            a.send(&frame).unwrap();
+        }
+        let mut buf = [0; 500];
+        assert_eq!(batch(&mut tun, &mut buf, 20, true, false), Ok((224, 160)));
+        for n in 0..8 {
+            assert_eq!(buf[n * 28 + 27], n as u8);
+        }
+        assert_eq!(batch(&mut tun, &mut buf, 20, true, false), Ok((28, 20)));
+        assert_eq!(buf[27], 8);
+    }
+    #[test]
+    #[ignore = "Local TUN batch benchmark"]
+    fn benchmark_tun_bursts() {
+        for width in [1, 8] {
+            let (a, b) = UnixDatagram::pair().unwrap();
+            b.set_nonblocking(true).unwrap();
+            let mut tun = Tunnel::duplicate(b.as_raw_fd()).unwrap();
+            let mut frame = [0; 1400];
+            frame[0] = 0x45;
+            frame[2..4].copy_from_slice(&1400u16.to_be_bytes());
+            let mut buf = vec![0; 1408 * width];
+            let mut batches = 0;
+            let mut bytes = 0;
+            for _ in 0..10000 {
+                for _ in 0..8 {
+                    a.send(&frame).unwrap();
+                }
+                for _ in 0..8 / width {
+                    bytes += batch(&mut tun, &mut buf, 1400, true, false).unwrap().1;
+                    batches += 1;
+                }
+            }
+            assert_eq!(bytes, 112_000_000);
+            println!("width={width} bytes={bytes} batches={batches}");
         }
     }
 }

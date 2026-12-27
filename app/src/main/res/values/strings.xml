@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Open SSTP Client</string>
+    <string name="app_name">Open SSTP Client Rust</string>
     <string name="vpn_tile_already_added">The VPN tile is already in Quick Settings.</string>
-    <string name="vpn_tile_manual">Open Quick Settings, tap Edit, and add Open SSTP Client.</string>
+    <string name="vpn_tile_manual">Open Quick Settings, tap Edit, and add Open SSTP Client Rust.</string>
     <string name="profile">Profile</string>
     <string name="exported">Profile exported</string>
     <string name="document_error">Cannot open or save the file</string>
@@ -10,4 +10,5 @@
     <string name="unavailable">Action unavailable on this device</string>
     <string name="updates">Updates</string>
     <string name="update_ready">Update ready. Tap to open installation settings.</string>
+    <string name="storage_failure">Android Keystore is unavailable. Profiles were left unchanged.</string>
 </resources>

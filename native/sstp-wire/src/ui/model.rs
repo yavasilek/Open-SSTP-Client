@@ -3,7 +3,12 @@ use crate::{config::Profile, profile::DISALLOWED};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, rc::Rc};
 
-pub type Apps = Rc<Vec<(String, String)>>;
+pub struct App {
+    id: String,
+    label: String,
+    search: String,
+}
+pub type Apps = Rc<Vec<App>>;
 const PAGE_SIZE: usize = 28;
 pub use crate::storage::SAVED;
 pub const ADVANCED: &str = "show_advanced_settings";
@@ -128,7 +133,7 @@ impl State {
         }
     }
 
-    pub fn change(&self, patch: &mut Value) -> Option<Draft> {
+    pub fn change(&mut self, patch: &mut Value) -> Option<Draft> {
         if self.route != "editor" && !self.route.starts_with("apps:") {
             return None;
         }
@@ -136,11 +141,13 @@ impl State {
         if !values.keys().all(|key| fields::all().any(|f| f.key == key)) {
             return None;
         }
-        let mut profile = (*self.profile).clone();
+        // Release the editor's second Rc only after validating every field.
+        // No JNI callbacks occur before the draft is reinstalled.
+        super::EDITORS.with_borrow_mut(|editors| editors.remove(&self.editor));
+        let profile = Rc::make_mut(&mut self.profile);
+        let background = profile.flag("ROUTE_DO_SHOW_BACKGROUND_APPS");
         profile.patch(values);
-        let apps = if profile.flag("ROUTE_DO_SHOW_BACKGROUND_APPS")
-            == self.profile.flag("ROUTE_DO_SHOW_BACKGROUND_APPS")
-        {
+        let apps = if background == profile.flag("ROUTE_DO_SHOW_BACKGROUND_APPS") {
             self.apps.clone()
         } else {
             None
@@ -149,7 +156,7 @@ impl State {
             original: self.original.clone(),
             name: self.name.clone(),
             dirty: true,
-            profile: profile.into(),
+            profile: self.profile.clone(),
             apps,
         })
     }
@@ -167,10 +174,18 @@ impl State {
         self.switching = !self.pending.is_empty();
     }
 
-    pub fn load_apps(&mut self, mut apps: Vec<(String, String)>) {
+    pub fn load_apps(&mut self, apps: Vec<(String, String)>) {
         let mut seen = BTreeSet::new();
-        apps.retain(|(id, _)| seen.insert(id.clone()));
-        apps.sort_by_cached_key(|(_, label)| label.to_lowercase());
+        let mut apps: Vec<App> = apps
+            .into_iter()
+            .filter(|(id, _)| seen.insert(id.clone()))
+            .map(|(id, label)| App {
+                search: format!("{}\n{}", label.to_lowercase(), id.to_lowercase()),
+                id,
+                label,
+            })
+            .collect();
+        apps.sort_unstable_by(|a, b| a.search.cmp(&b.search));
         self.apps = Some(Rc::new(apps));
     }
 
@@ -511,16 +526,14 @@ impl State {
         )
     }
 
-    fn matches(&self, query: &str) -> Vec<&(String, String)> {
+    fn matches(&self, query: &str) -> impl Iterator<Item = (&String, &String)> {
         let q = query.to_lowercase();
         self.apps
             .as_deref()
             .into_iter()
             .flatten()
-            .filter(|(id, label)| {
-                q.is_empty() || id.to_lowercase().contains(&q) || label.to_lowercase().contains(&q)
-            })
-            .collect()
+            .filter(move |app| q.is_empty() || app.search.contains(&q))
+            .map(|app| (&app.id, &app.label))
     }
 
     fn app_cards(&self, route: &str) -> Vec<Card> {
@@ -549,7 +562,11 @@ impl State {
             ));
             return cards;
         }
-        let apps = self.matches(query);
+        let apps: Vec<_> = self
+            .matches(query)
+            .skip(offset)
+            .take(PAGE_SIZE + 1)
+            .collect();
         let selected = &self.profile.set_setting[SELECTED];
         if !apps.is_empty() {
             cards.push(Card(
@@ -573,7 +590,7 @@ impl State {
                 tr("Previous page", "Предыдущая страница"),
             ));
         }
-        for (id, label) in apps.iter().skip(offset).take(PAGE_SIZE).copied() {
+        for (id, label) in apps.iter().take(PAGE_SIZE).copied() {
             rows.push(Row::new(
                 &format!("app:{id}"),
                 label,
@@ -581,7 +598,7 @@ impl State {
                 Control::Check(selected.contains(id)),
             ));
         }
-        if offset.saturating_add(PAGE_SIZE) < apps.len() {
+        if apps.len() > PAGE_SIZE {
             rows.push(Row::link(
                 &format!("apps:{}:{query}", offset + PAGE_SIZE),
                 tr("Next page", "Следующая страница"),
@@ -927,6 +944,9 @@ impl State {
                         set.remove(id);
                     } else {
                         set.insert(id.clone());
+                    }
+                    if op == "app" {
+                        break;
                     }
                 }
                 stored(SELECTED, set)
