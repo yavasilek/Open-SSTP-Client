@@ -8,27 +8,18 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.content.SharedPreferences
 import kittoku.osc.io.NativeClient
-import kittoku.osc.terminal.IPTerminal
-import org.json.JSONArray
-import org.json.JSONObject
 import kittoku.osc.service.SstpVpnService
-import kittoku.osc.preference.OscPrefKey
-import java.net.InetAddress
 import java.util.Locale
-
 
 internal class NetworkObserver(
     service: SstpVpnService,
     private val prefs: SharedPreferences,
-    private val protocol: String,
-    private val suite: String,
-    private val vpn: IPTerminal,
+    private val initial: ByteArray,
 ) {
     @Volatile private var closed = false
     private val manager = service.getSystemService(ConnectivityManager::class.java)
     private val callback: ConnectivityManager.NetworkCallback
     private val live = LiveConnection()
-    private val assigned = vpn.addresses.map { InetAddress.getByName(it) }
 
     init {
         val request = NetworkRequest.Builder().let {
@@ -36,7 +27,6 @@ internal class NetworkObserver(
             it.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             it.build()
         }
-
 
         callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -59,35 +49,14 @@ internal class NetworkObserver(
         synchronized(this) {
             manager.registerNetworkCallback(request, callback)
             LiveConnection.current.set(live)
-            updateSummary(null)
+            NativeClient.link(prefs, initial, null, 0L, Locale.getDefault().language == "ru")
         }
     }
 
     @Synchronized
     private fun observe(network: Network, properties: LinkProperties) {
         if (closed) return
-        if (properties.linkAddresses.none { it.address in assigned }) {
-            live.lost(network)
-            return
-        }
-        live.bind(network, properties)
-        updateSummary(properties)
-    }
-
-    private fun updateSummary(properties: LinkProperties?) {
-        val link = JSONObject()
-            .put("ru", Locale.getDefault().language == "ru")
-            .put("protocol", protocol)
-            .put("suite", suite)
-            .put("addresses", JSONArray(properties?.linkAddresses?.mapNotNull { it.address.hostAddress } ?: vpn.addresses))
-            .put("dns", JSONArray(properties?.dnsServers?.mapNotNull { it.hostAddress } ?: vpn.dns))
-            .put("routes", JSONArray(properties?.routes?.map { it.toString() } ?: vpn.routes))
-            .put("allow", vpn.allow)
-            .put("apps", JSONArray(vpn.apps))
-        // Publish the state and summary together so details never appear as an error.
-        prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, true)
-            .putString(OscPrefKey.HOME_STATUS, NativeClient.status(link.toString().toByteArray()))
-            .apply()
+        live.bind(network, properties, prefs, initial)
     }
 
     @Synchronized
@@ -95,8 +64,7 @@ internal class NetworkObserver(
         closed = true
         LiveConnection.current.compareAndSet(live, null)
         live.close()
-        prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false)
-            .remove(OscPrefKey.HOME_STATUS).apply()
+        NativeClient.service(prefs, "lost", "")
         try {
             manager.unregisterNetworkCallback(callback)
         } catch (_: IllegalArgumentException) {} // already unregistered

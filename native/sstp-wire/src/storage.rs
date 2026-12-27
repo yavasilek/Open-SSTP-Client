@@ -1,7 +1,6 @@
 //! Android owns persistence. Rust decides which profile is selected and
 //! produces the single preference transaction used by the service and tile.
 use crate::{config::Profile, Result};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroizing;
@@ -9,21 +8,6 @@ use zeroize::Zeroizing;
 pub const SAVED: &str = "PROFILE.";
 const CURRENT: &str = "CURRENT_PROFILE";
 const INVALID: &str = "PROFILE: Invalid transaction";
-
-#[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-enum Change {
-    Migrate {
-        label: String,
-        current: Value,
-        records: BTreeMap<String, String>,
-    },
-    Select {
-        patch: Value,
-        previous: Option<String>,
-        active: bool,
-    },
-}
 
 pub fn free_name(label: &str, names: &BTreeSet<String>) -> String {
     for n in 1..=names.len() + 1 {
@@ -43,7 +27,7 @@ pub fn normalized(flat: &Value) -> Result<Profile> {
 
 // Always include unset folders, so an earlier profile's custom CA and log
 // locations cannot leak into the next selection.
-fn select(mut patch: Value, previous: Option<&str>, active: bool) -> Result<Value> {
+pub fn select(mut patch: Value, previous: Option<&str>, active: bool) -> Result<Value> {
     let name = patch[CURRENT].as_str().ok_or(INVALID)?;
     let key = format!("{SAVED}{name}");
     let record = match patch.get(&key) {
@@ -65,50 +49,51 @@ fn select(mut patch: Value, previous: Option<&str>, active: bool) -> Result<Valu
     Ok(patch)
 }
 
-pub fn transaction(data: &[u8]) -> Result<Value> {
-    match serde_json::from_slice(data).map_err(|_| INVALID)? {
-        Change::Select {
-            patch,
-            previous,
-            active,
-        } => select(patch, previous.as_deref(), active),
-        Change::Migrate {
-            label,
-            current,
-            records,
-        } => {
-            let working = normalized(&current)?;
-            let empty = normalized(&json!({}))?;
-            // Comparison includes passwords, routing and certificate paths.
-            // Set order and omitted default keys have no effect.
-            let pristine = working == empty;
-            let mut patch = json!({});
-            for (name, raw) in &records {
-                let Ok(saved) = Profile::parse(raw.as_bytes()) else {
-                    continue;
-                };
-                if !name.is_empty() && (pristine || normalized(&saved.preferences())? == working) {
-                    patch[CURRENT] = json!(name);
-                    return select(patch, Some(raw), false);
-                }
-            }
-            if !pristine {
-                let name = free_name(&label, &records.into_keys().collect());
-                patch[format!("{SAVED}{name}")] =
-                    json!(serde_json::to_string(&working).map_err(|_| INVALID)?);
-                patch[CURRENT] = json!(name);
-                return select(patch, None, false);
-            }
-            Ok(json!({ "CURRENT_PROFILE": "" }))
+pub fn migrate(label: String, current: Value, records: BTreeMap<String, String>) -> Result<Value> {
+    let working = normalized(&current)?;
+    let empty = normalized(&json!({}))?;
+    // Comparison includes passwords, routing and certificate paths.
+    // Set order and omitted default keys have no effect.
+    let pristine = working == empty;
+    let mut patch = json!({});
+    for (name, raw) in &records {
+        let Ok(saved) = Profile::parse(raw.as_bytes()) else {
+            continue;
+        };
+        if !name.is_empty() && (pristine || normalized(&saved.preferences())? == working) {
+            patch[CURRENT] = json!(name);
+            return select(patch, Some(raw), false);
         }
     }
+    if !pristine {
+        let name = free_name(&label, &records.into_keys().collect());
+        patch[format!("{SAVED}{name}")] =
+            json!(serde_json::to_string(&working).map_err(|_| INVALID)?);
+        patch[CURRENT] = json!(name);
+        return select(patch, None, false);
+    }
+    Ok(json!({ "CURRENT_PROFILE": "" }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn change(input: Value) -> Value {
-        transaction(input.to_string().as_bytes()).unwrap()
+        if input["action"] == "migrate" {
+            migrate(
+                input["label"].as_str().unwrap().to_owned(),
+                input["current"].clone(),
+                serde_json::from_value(input["records"].clone()).unwrap(),
+            )
+            .unwrap()
+        } else {
+            select(
+                input["patch"].clone(),
+                input["previous"].as_str(),
+                input["active"].as_bool().unwrap(),
+            )
+            .unwrap()
+        }
     }
     #[test]
     fn migration_matches_sets_and_keeps_distinct_accounts() {

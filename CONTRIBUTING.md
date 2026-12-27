@@ -39,14 +39,21 @@ The rcgen dependency generates ephemeral certificates for host tests only.
 
 Keep the methods of `NativePlatform`, `UpdatePlatform` and `ExitPlatform` in
 `app/src/main/java/kittoku/osc/io/NativeClient.kt` in sync with
-`native/sstp-wire/src/android.rs`. The release rules preserve those methods.
+the JNI callbacks in `android.rs`, `android_link.rs` and `android_update.rs`.
+The release rules preserve their names and signatures. Rust applies the plan
+directly to VpnService.Builder. The service owns the resulting descriptor.
+Only update the visible status and the exit probe for matching VPN addresses.
 
 The settings allowlist and defaults are in `native/sstp-wire/src/profile.rs`.
 Android stores numeric fields as strings. Exported profiles keep the five
 typed maps used by earlier versions. `storage.rs` computes a single preference
 patch for migration, saving, deleting or selecting a profile. Keep editor drafts
 in memory across configuration changes and out of saved instance state. Never
-commit a real exported profile.
+commit a real exported profile. `prefs.rs` reads a single SharedPreferences
+snapshot and writes each patch with one Editor. Only the migration step reads
+all saved profile records. `android_service.rs` handles service state changes
+and log formatting. `android_io.rs` limits profile imports to 16 MiB and
+streams HTTP downloads with a byte limit even for chunked responses.
 
 The exit address probe in `exit.rs` is scoped to a VPN network generation.
 Use the Android Network for both DNS and HTTPS. Never fall back to the default
@@ -84,7 +91,9 @@ uses this fork's GitHub repository ID and the repository name from the release
 URL. It ignores release notes and arbitrary attachment URLs. Android provides
 HTTPS and PackageManager metadata. In `updater.rs`, Rust checks the SHA-256
 digest, package ID, version code, version name and complete signer set before
-moving the download into the cache. The system installer enforces Android's
+moving the download into the cache. Automatic installation also hashes
+the actual bytes sent into the PackageInstaller session. Abandon the session
+on write failure or a digest mismatch. The system installer enforces Android's
 installation policy.
 
 When a stable release is published, the **Attach Android release assets**

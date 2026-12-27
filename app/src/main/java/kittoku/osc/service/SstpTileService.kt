@@ -1,7 +1,6 @@
 package kittoku.osc.service
 
 import android.content.ComponentName
-import android.content.Intent
 import android.content.SharedPreferences
 import android.net.VpnService
 import android.os.Build
@@ -12,7 +11,6 @@ import kittoku.osc.preference.appPreferences
 import kittoku.osc.preference.CURRENT_PROFILE
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.io.NativeClient
-import kittoku.osc.preference.preferenceSnapshot
 
 
 @RequiresApi(Build.VERSION_CODES.N)
@@ -33,8 +31,7 @@ internal class SstpTileService : TileService() {
         val active = prefs.getBoolean(OscPrefKey.ROOT_STATE, false)
         if (!NativeClient.available) return if (active) Tile.STATE_ACTIVE else Tile.STATE_UNAVAILABLE
         val granted = !active && VpnService.prepare(this) == null
-        val profile = if (granted) preferenceSnapshot(prefs) else null
-        return try { NativeClient.tileState(active, granted, profile) } finally { profile?.fill(0) }
+        return NativeClient.tileState(prefs, granted)
     }
 
     private fun updateTileState() {
@@ -59,20 +56,10 @@ internal class SstpTileService : TileService() {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
-    private fun startVpnService(action: String) {
-        val intent = Intent(this, SstpVpnService::class.java).setAction(action)
-
-        if (action == ACTION_VPN_CONNECT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-    }
-
     override fun onClick() {
         when (tileState()) {
-            Tile.STATE_ACTIVE -> startVpnService(ACTION_VPN_DISCONNECT)
-            Tile.STATE_INACTIVE -> startVpnService(ACTION_VPN_CONNECT)
+            Tile.STATE_ACTIVE -> dispatchVpn(ACTION_VPN_DISCONNECT)
+            Tile.STATE_INACTIVE -> dispatchVpn(ACTION_VPN_CONNECT)
         }
     }
 }

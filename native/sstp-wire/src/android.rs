@@ -194,24 +194,14 @@ impl Output for Android<'_, '_> {
         self.stage = "IP";
         let channel = self.channel.as_mut().ok_or(JNI_ERROR)?;
         let (protocol, suite) = channel.tls.as_ref().ok_or(JNI_ERROR)?.parameters()?;
-        let json = serde_json::to_vec(&plan).map_err(|_| "IP: Invalid tunnel settings")?;
-        let env = &mut self.host.env;
-        let bytes = env.byte_array_from_slice(&json).map_err(|_| JNI_ERROR)?;
-        let protocol = env.new_string(protocol).map_err(|_| JNI_ERROR)?;
-        let suite = env.new_string(suite).map_err(|_| JNI_ERROR)?;
-        let fd = env
-            .call_method(
-                &self.host.platform,
-                "openTunnel",
-                "([BLjava/lang/String;Ljava/lang/String;)I",
-                &[
-                    Value::Object(&bytes),
-                    Value::Object(&protocol),
-                    Value::Object(&suite),
-                ],
-            )
-            .and_then(|v| v.i())
-            .map_err(|_| JNI_ERROR)?;
+        let fd = crate::android_link::open(
+            self.host.env,
+            self.host.platform.as_obj(),
+            &plan,
+            protocol,
+            suite,
+        )
+        .map_err(|_| JNI_ERROR)?;
         channel.activate(fd, &plan)?;
         self.stage = "SSTP_CONTROL";
         Ok(())
@@ -284,7 +274,7 @@ fn report(env: &JNIEnv, result: Result<()>) -> jstring {
     }
 }
 
-fn json(env: &JNIEnv, value: impl Serialize) -> jbyteArray {
+pub(crate) fn json(env: &JNIEnv, value: impl Serialize) -> jbyteArray {
     let Ok(bytes) = serde_json::to_vec(&value) else {
         return std::ptr::null_mut();
     };
@@ -333,21 +323,6 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_settings(
     _class: JObject,
 ) -> jbyteArray {
     json(&env, crate::profile::settings())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_profileChange(
-    mut env: JNIEnv,
-    _class: JObject,
-    data: JByteArray,
-) -> jbyteArray {
-    match input(&env, data).and_then(|raw| crate::storage::transaction(&raw)) {
-        Ok(value) => json(&env, value),
-        Err(error) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            std::ptr::null_mut()
-        }
-    }
 }
 
 #[no_mangle]
@@ -457,24 +432,26 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_finishExit(
 // remain stoppable even if the user has edited the stored profile.
 #[no_mangle]
 pub extern "system" fn Java_kittoku_osc_io_NativeClient_tileState(
-    env: JNIEnv,
-    _class: JObject,
-    active: jni::sys::jboolean,
+    mut env: JNIEnv,
+    _: JObject,
+    prefs: JObject,
     prepared: jni::sys::jboolean,
-    data: JByteArray,
 ) -> i32 {
-    if active != 0 {
-        return 2;
-    }
-    if prepared == 0 || data.is_null() {
-        return 0;
-    }
-    i32::from(
-        input(&env, data)
-            .and_then(|raw| Profile::from_preferences(&raw))
-            .and_then(|p| p.validate())
-            .is_ok(),
-    )
+    let result = (|| -> jni::errors::Result<i32> {
+        let mut store = crate::prefs::Prefs::read(&mut env, &prefs)?;
+        if store.flag("ROOT_STATE", false)? {
+            return Ok(2);
+        }
+        if prepared == 0 {
+            return Ok(0);
+        }
+        Ok(i32::from(
+            crate::storage::normalized(&store.snapshot()?)
+                .and_then(|p| p.validate())
+                .is_ok(),
+        ))
+    })();
+    crate::prefs::checked(&mut env, result)
 }
 
 #[no_mangle]
@@ -493,119 +470,4 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_updatePlan(
     };
     crate::update::plan(&raw, &String::from(version), arm64 != 0)
         .map_or(std::ptr::null_mut(), |v| json(&env, v))
-}
-
-struct Updates<'a, 'j> {
-    env: &'a mut JNIEnv<'j>,
-    platform: JObject<'j>,
-}
-
-impl crate::updater::Platform for Updates<'_, '_> {
-    fn download(
-        &mut self,
-        url: &str,
-        path: Option<&std::path::Path>,
-        limit: usize,
-    ) -> Option<Vec<u8>> {
-        let address = self.env.new_string(url).ok()?;
-        let path = self
-            .env
-            .new_string(path.map_or(Some(""), |p| p.to_str())?)
-            .ok()?;
-        let data = self
-            .env
-            .call_method(
-                &self.platform,
-                "download",
-                "(Ljava/lang/String;Ljava/lang/String;I)[B",
-                &[
-                    Value::Object(&address),
-                    Value::Object(&path),
-                    Value::Int(limit as i32),
-                ],
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        if data.is_null() {
-            return None;
-        }
-        let data = JByteArray::from(data);
-        if self.env.get_array_length(&data).ok()? as usize > limit {
-            return None;
-        }
-        self.env.convert_byte_array(data).ok()
-    }
-
-    fn metadata(&mut self, path: &std::path::Path) -> Option<Vec<u8>> {
-        let path = self.env.new_string(path.to_str()?).ok()?;
-        let data = self
-            .env
-            .call_method(
-                &self.platform,
-                "metadata",
-                "(Ljava/lang/String;)[B",
-                &[Value::Object(&path)],
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        if data.is_null() {
-            return None;
-        }
-        self.env.convert_byte_array(JByteArray::from(data)).ok()
-    }
-
-    fn progress(&mut self, state: &str) -> bool {
-        let Ok(state) = self.env.new_string(state) else {
-            return false;
-        };
-        self.env
-            .call_method(
-                &self.platform,
-                "progress",
-                "(Ljava/lang/String;)Z",
-                &[Value::Object(&state)],
-            )
-            .and_then(|v| v.z())
-            .unwrap_or(false)
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_checkUpdate<'j>(
-    mut env: JNIEnv<'j>,
-    _class: JObject,
-    platform: JObject<'j>,
-    data: JByteArray,
-) -> jbyteArray {
-    let Ok(raw) = input(&env, data) else {
-        return std::ptr::null_mut();
-    };
-    let result = crate::updater::run(
-        &mut Updates {
-            env: &mut env,
-            platform,
-        },
-        &raw,
-    );
-    if env.exception_check().unwrap_or(true) {
-        return std::ptr::null_mut();
-    }
-    json(&env, result)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_updatePolicy(
-    env: JNIEnv,
-    _class: JObject,
-    data: JByteArray,
-) -> jbyteArray {
-    let Some(policy) = input(&env, data)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<crate::updater::Policy>(&bytes).ok())
-    else {
-        return std::ptr::null_mut();
-    };
-    json(&env, policy.evaluate())
 }

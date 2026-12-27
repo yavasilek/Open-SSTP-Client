@@ -15,7 +15,6 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import kittoku.osc.BuildConfig
 import kittoku.osc.R
-import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.appPreferences
 import java.util.concurrent.Executors
 import kittoku.osc.io.NativeClient
@@ -28,42 +27,28 @@ internal object Updates {
     const val OPEN = "kittoku.osc.updates"
     const val PERMISSION = 15
     private const val JOB = 105
-    private const val LAST = "UPDATE_LAST"
-    private const val HASH = "UPDATE_SHA256"
-    private const val VERSION = "UPDATE_VERSION"
-    private const val BUILD = "UPDATE_FROM_BUILD"
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var checking = false // main thread only
 
-    private fun policy(context: Context): JSONObject {
-        if (!NativeClient.available) return JSONObject()
-        val prefs = appPreferences(context)
-        val data = JSONObject().put("installed", BuildConfig.VERSION_NAME)
-            .put("version", prefs.getString(VERSION, ""))
-            .put("from", prefs.getInt(BUILD, -1)).put("build", BuildConfig.VERSION_CODE)
-            .put("enabled", prefs.getBoolean(AUTO, true)).put("unattended", prefs.getBoolean(INSTALL, false))
-            .put("vpn", prefs.getBoolean(OscPrefKey.ROOT_STATE, false)).put("sdk", Build.VERSION.SDK_INT)
-            .put("last", prefs.getLong(LAST, 0)).put("now", System.currentTimeMillis())
-            .put("directory", ReleaseFiles.directory(context).absolutePath)
-        return NativeClient.updatePolicy(data.toString().toByteArray())?.let { JSONObject(String(it)) } ?: JSONObject()
+    private fun action(context: Context, command: String, files: ReleaseFiles? = null): String {
+        if (!NativeClient.available) return ""
+        return NativeClient.update(appPreferences(context), files, command, BuildConfig.VERSION_NAME,
+            BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a",
+            ReleaseFiles.directory(context).absolutePath)
     }
 
-    fun ready(context: Context): String = policy(context).optString("ready", "")
+    fun ready(context: Context) = action(context, "ready")
+    fun canSubmit(context: Context) = action(context, "submit").isNotEmpty() && allowed(context)
 
-    fun canSubmit(context: Context) = policy(context).optBoolean("submit", false) && allowed(context)
-
-    private fun clear(context: Context, status: String) {
-        appPreferences(context).edit().remove(VERSION).remove(HASH).remove(BUILD)
-            .putString(STATUS, status).apply()
+    private fun cancelNotice(context: Context) =
         context.getSystemService(android.app.NotificationManager::class.java).cancel(UpdateInstaller.ID)
-    }
 
     fun schedule(context: Context) {
-        val prefs = appPreferences(context)
-        val plan = policy(context)
-        val period = plan.optLong("period", 0)
-        if (prefs.contains(VERSION) && plan.optString("ready", "").isEmpty()) clear(context, "")
+        if (!NativeClient.available) return
+        val plan = JSONObject(action(context, "schedule"))
+        val period = plan.getLong("period")
+        if (plan.getBoolean("cancel")) cancelNotice(context)
         val scheduler = context.getSystemService(JobScheduler::class.java)
         if (period == 0L) {
             scheduler.cancel(JOB)
@@ -79,9 +64,7 @@ internal object Updates {
     }
 
     fun automatic(context: Context, on: Boolean) {
-        val edit = appPreferences(context).edit().putBoolean(AUTO, on)
-        if (!on) edit.putBoolean(INSTALL, false)
-        edit.apply()
+        action(context, if (on) "enable" else "disable")
         schedule(context)
     }
 
@@ -99,8 +82,7 @@ internal object Updates {
             permission(activity, PERMISSION + 1)
             return
         }
-        appPreferences(activity).edit().putBoolean(INSTALL, on).apply()
-        if (on && ready(activity).isNotEmpty()) check(activity, automatic = true)
+        if (action(activity, if (on) "unattended" else "confirm") == "check") check(activity, automatic = true)
     }
 
     fun permissionResult(activity: Activity, request: Int) {
@@ -108,37 +90,25 @@ internal object Updates {
         if (request == PERMISSION) install(activity) else unattended(activity, true)
     }
 
-    private fun status(context: Context, state: String) =
-        appPreferences(context).edit().putString(STATUS, state).apply()
-
     fun check(context: Context, automatic: Boolean = false, finished: (() -> Unit)? = null) {
         val app = context.applicationContext
-        val prefs = appPreferences(app)
-        if (!NativeClient.available || checking || (automatic && !prefs.getBoolean(AUTO, true))) {
+        if (checking || action(app, if (automatic) "begin_auto" else "begin") != "check") {
             main.post { finished?.invoke() }
             return
         }
         checking = true
-        prefs.edit().putString(STATUS, "checking").putLong(LAST, System.currentTimeMillis()).apply()
         worker.execute {
             try {
-                val result = ReleaseFiles(app, automatic).run(ready(app), prefs.getString(HASH, "").orEmpty())
-                val state = result.getString("status")
-                when (state) {
-                    "current", "invalid" -> clear(app, state)
+                when (action(app, if (automatic) "background" else "check", ReleaseFiles(app))) {
+                    "current", "invalid" -> cancelNotice(app)
                     "ready" -> {
-                        val version = result.getString("version")
-                        prefs.edit().putString(VERSION, version).putString(HASH, result.getString("hash"))
-                            .putInt(BUILD, BuildConfig.VERSION_CODE).putString(STATUS, state).apply()
-                        if (automatic && !prefs.getBoolean(AUTO, true)) return@execute
                         if (Build.VERSION.SDK_INT >= 31 && canSubmit(app) &&
-                            UpdateInstaller.submit(app, ReleaseFiles.apk(app, version))) return@execute
+                            UpdateInstaller.submit(app, ReleaseFiles.apk(app, ready(app)))) return@execute
                         UpdateInstaller.notifyReady(app)
                     }
-                    else -> status(app, state)
                 }
             } catch (_: Exception) {
-                status(app, "failed")
+                action(app, "failed")
             } finally {
                 main.post {
                     checking = false
@@ -149,23 +119,20 @@ internal object Updates {
     }
 
     fun install(activity: Activity) {
-        val version = ready(activity)
+        val version = action(activity, "manual")
         if (version.isEmpty()) return
         if (!allowed(activity)) return permission(activity, PERMISSION)
         val app = activity.applicationContext
-        val prefs = appPreferences(app)
         worker.execute {
             try {
                 val file = ReleaseFiles.apk(app, version)
-                val result = ReleaseFiles(app, false).run(version, prefs.getString(HASH, "").orEmpty(), true)
-                if (result.getString("status") != "verified") {
-                    clear(app, "invalid")
+                if (action(app, "verify", ReleaseFiles(app)) != "verified") {
+                    cancelNotice(app)
                     return@execute
                 }
                 val uri = FileProvider.getUriForFile(app, app.packageName + ".updates", file)
                 main.post {
-                    if (!activity.isDestroyed && !activity.isFinishing && version == ready(app) &&
-                        !prefs.getBoolean(OscPrefKey.ROOT_STATE, false)) {
+                    if (!activity.isDestroyed && !activity.isFinishing && version == action(app, "manual")) {
                         try {
                             activity.startActivity(Intent(Intent.ACTION_VIEW)
                                 .setDataAndType(uri, "application/vnd.android.package-archive")
@@ -176,7 +143,7 @@ internal object Updates {
                     }
                 }
             } catch (_: Exception) {
-                clear(app, "invalid")
+                action(app, "failed")
             }
         }
     }

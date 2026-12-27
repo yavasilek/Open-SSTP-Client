@@ -60,7 +60,9 @@ class NativeClientTest {
         }
         override fun trustedCertificates(directory: String) = error("socket was not protected")
         override fun onUntrustedCertificate(der: ByteArray) = error("no handshake")
-        override fun openTunnel(plan: ByteArray, protocol: String, suite: String) = error("no socket")
+        override fun newTunnel(): android.net.VpnService.Builder = error("no socket")
+        override fun addApplication(builder: android.net.VpnService.Builder, name: String, allow: Boolean): String? = error("no socket")
+        override fun openTunnel(builder: android.net.VpnService.Builder, initial: ByteArray): Int = error("no socket")
         override fun isStopping() = cancelled
         override fun endAttempt() { ended++ }
         override fun errorDetail(error: Throwable) = error.javaClass.simpleName

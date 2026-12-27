@@ -7,10 +7,11 @@ import kittoku.osc.io.NativeClient
 import kittoku.osc.io.NativePlatform
 import kittoku.osc.preference.preferenceSnapshot
 import kittoku.osc.service.NOTIFICATION_ERROR_ID
-import kittoku.osc.service.NOTIFICATION_RECONNECT_CHANNEL
 import kittoku.osc.service.NOTIFICATION_RECONNECT_ID
 import kittoku.osc.service.SstpVpnService
-import kittoku.osc.terminal.IPTerminal
+import android.net.VpnService
+import android.content.pm.PackageManager
+import android.os.ParcelFileDescriptor
 import kittoku.osc.terminal.PlatformFailure
 import kittoku.osc.terminal.AndroidCertificates
 import java.io.IOException
@@ -24,7 +25,7 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
     @Volatile private var stopping = false
     @Volatile private var finished = false
     private var observer: NetworkObserver? = null
-    private var vpn: IPTerminal? = null
+    private var vpn: ParcelFileDescriptor? = null
 
     fun start() {
         val snapshot = preferenceSnapshot(prefs)
@@ -51,9 +52,8 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
 
     override fun onNotice(message: String, retry: Boolean) {
         if (stopping) return
-        if (retry) service.notifyMessage(message, NOTIFICATION_RECONNECT_ID, NOTIFICATION_RECONNECT_CHANNEL)
-        else service.notifyError(message)
-        service.logWriter?.write(message)
+        service.notifyError(message, retry)
+        service.writeLog(message)
     }
 
     override fun protectSocket(fd: Int): Boolean {
@@ -65,14 +65,24 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
 
     override fun onUntrustedCertificate(der: ByteArray) = certificates.offerDownload(der)
 
-    override fun openTunnel(plan: ByteArray, protocol: String, suite: String): Int {
+    override fun newTunnel(): VpnService.Builder = service.Builder()
+
+    override fun addApplication(builder: VpnService.Builder, name: String, allow: Boolean): String? = try {
+        val manager = service.packageManager
+        val label = manager.getApplicationLabel(manager.getApplicationInfo(name, 0))
+        if (allow) builder.addAllowedApplication(name) else builder.addDisallowedApplication(name)
+        label.toString()
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    override fun openTunnel(builder: VpnService.Builder, initial: ByteArray): Int {
         if (stopping) throw PlatformFailure("VPN: Stopped")
-        val current = IPTerminal(service)
-        vpn = current
-        val fd = current.open(plan)
-        observer = NetworkObserver(service, prefs, protocol, suite, current)
+        val fd = builder.establish() ?: throw PlatformFailure("VPN: Grant VPN permission again")
+        vpn = fd
+        observer = NetworkObserver(service, prefs, initial)
         service.cancelNotification(NOTIFICATION_ERROR_ID)
-        return fd
+        return fd.fd
     }
 
     override fun isStopping() = stopping

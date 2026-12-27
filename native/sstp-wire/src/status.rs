@@ -31,21 +31,25 @@ pub fn public_ip(response: &[u8]) -> Option<String> {
     valid.then(|| ip.to_string())
 }
 
-#[derive(Deserialize)]
-struct Link {
+#[derive(Deserialize, serde::Serialize)]
+pub struct Link {
     #[serde(default)]
-    ru: bool,
-    protocol: String,
-    suite: String,
-    addresses: Vec<String>,
-    dns: Vec<String>,
-    routes: Vec<String>,
-    allow: Option<bool>,
-    apps: Vec<String>,
+    pub ru: bool,
+    pub protocol: String,
+    pub suite: String,
+    pub addresses: Vec<String>,
+    pub dns: Vec<String>,
+    pub routes: Vec<String>,
+    pub allow: Option<bool>,
+    pub apps: Vec<String>,
 }
 
 pub fn summary(data: &[u8]) -> Result<String> {
     let link: Link = serde_json::from_slice(data).map_err(|_| "VPN: Invalid link properties")?;
+    Ok(format(link))
+}
+
+pub fn format(link: Link) -> String {
     let tr = |en, ru| if link.ru { ru } else { en };
     let list = |items: &[String]| {
         if items.is_empty() {
@@ -79,7 +83,7 @@ pub fn summary(data: &[u8]) -> Result<String> {
         );
         lines.extend(link.apps);
     }
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
 #[cfg(test)]

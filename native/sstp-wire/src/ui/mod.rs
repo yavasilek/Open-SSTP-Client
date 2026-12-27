@@ -20,6 +20,7 @@ type Local<'j> = AutoLocal<'j, JObject<'j>>;
 struct Ui<'a, 'j> {
     env: &'a mut JNIEnv<'j>,
     activity: JObject<'j>,
+    prefs: JObject<'j>,
     state: State,
 }
 
@@ -50,21 +51,20 @@ impl<'j> Ui<'_, 'j> {
         let Some(("power" | "profile" | "resume", name)) = action.split_once(':') else {
             return Ok(None);
         };
-        let key = self.string(&format!("{}{name}", model::SAVED))?;
-        let bytes = self
-            .env
-            .call_method(
-                &self.activity,
-                "saved",
-                "(Ljava/lang/String;)[B",
-                &[V::Object(&key)],
-            )?
-            .l()?;
-        if bytes.is_null() {
-            return Ok(None);
+        let mut store = crate::prefs::Prefs::read(self.env, &self.prefs)?;
+        let data = Zeroizing::new(
+            store
+                .string(&format!("{}{name}", model::SAVED))?
+                .unwrap_or_default(),
+        );
+        Ok(Profile::parse(data.as_bytes()).ok())
+    }
+
+    fn commit(&mut self, patch: serde_json::Value) -> Result<()> {
+        if crate::prefs::commit(self.env, &self.prefs, patch)? {
+            self.command("tile_refresh", "")?;
         }
-        let data = Zeroizing::new(self.env.convert_byte_array(JByteArray::from(bytes))?);
-        Ok(Profile::parse(&data).ok())
+        self.command("refresh", "")
     }
     fn draft(&mut self, draft: &Draft, open: bool) -> Result<()> {
         let Ok(encoded) = serde_json::to_vec(draft) else {
@@ -104,10 +104,7 @@ impl<'j> Ui<'_, 'j> {
                         return self.draft(&draft, false);
                     }
                 }
-                let data = Zeroizing::new(values.to_string());
-                let bytes = self.env.byte_array_from_slice(data.as_bytes())?;
-                self.env
-                    .call_method(&self.activity, "commit", "([B)V", &[V::Object(&bytes)])?;
+                self.commit(values)?;
                 if finished {
                     self.command("close_editor", "")?;
                     if action != "remove" {
@@ -121,11 +118,7 @@ impl<'j> Ui<'_, 'j> {
             }
             Effect::Command("start", name) => {
                 let patch = serde_json::json!({"CURRENT_PROFILE":name});
-                let bytes = self
-                    .env
-                    .byte_array_from_slice(patch.to_string().as_bytes())?;
-                self.env
-                    .call_method(&self.activity, "commit", "([B)V", &[V::Object(&bytes)])?;
+                self.commit(patch)?;
                 self.command("start", "")
             }
             Effect::Command("new", _) => self.open_editor("", Some(&Profile::default())),
@@ -151,6 +144,7 @@ impl<'j> Ui<'_, 'j> {
 pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
     mut env: JNIEnv<'j>,
     activity: JObject<'j>,
+    prefs: JObject<'j>,
     action: JString<'j>,
     value: JString<'j>,
     snapshot: JByteArray<'j>,
@@ -166,12 +160,25 @@ pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
                 "Invalid Android UI snapshot",
             );
         };
+        let mut p = crate::prefs::Prefs::read(&mut env, &prefs)?;
+        state.selected = p.string("CURRENT_PROFILE")?.unwrap_or_default();
+        state.profiles = p.names()?;
+        state.active = p.flag("ROOT_STATE", false)?;
+        state.established = p.flag("TUNNEL_ESTABLISHED", false)?;
+        state.status = p.string("HOME_STATUS")?.unwrap_or_default();
+        state.show_connection_details = p.flag("show_connection_details", true)?;
+        state.lookup_public_ip = p.flag("lookup_public_ip", true)?;
+        state.advanced = p.flag(model::ADVANCED, false)?;
+        state.automatic = p.flag("AUTO_UPDATE", true)?;
+        state.unattended = p.flag("AUTO_INSTALL", false)?;
+        state.update = p.string("UPDATE_STATUS")?.unwrap_or_default();
         if !payload.is_null() {
             let bytes = Zeroizing::new(env.convert_byte_array(payload)?);
             if action == "import_result" {
                 return Ui {
                     env: &mut env,
                     activity,
+                    prefs,
                     state,
                 }
                 .open_editor("", Profile::parse(&bytes).ok().as_ref());
@@ -190,6 +197,7 @@ pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeUi<'j>(
         Ui {
             env: &mut env,
             activity,
+            prefs,
             state,
         }
         .dispatch(&action, &value)

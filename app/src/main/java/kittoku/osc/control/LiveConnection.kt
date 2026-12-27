@@ -6,9 +6,8 @@ import android.os.SystemClock
 import kittoku.osc.io.NativeClient
 import kittoku.osc.io.ExitPlatform
 import kittoku.osc.io.https
-import java.net.Inet4Address
-import java.net.Inet6Address
-import java.net.InetAddress
+import android.content.SharedPreferences
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -22,13 +21,10 @@ internal class LiveConnection {
     val elapsedMs get() = SystemClock.elapsedRealtime() - started
     @Volatile private var exit: Binding? = null
 
-    private fun families(items: List<InetAddress>) =
-        (if (items.any { it is Inet4Address }) 1 else 0) or (if (items.any { it is Inet6Address }) 2 else 0)
-
-    fun bind(network: Network, properties: LinkProperties) {
+    fun bind(network: Network, properties: LinkProperties, prefs: SharedPreferences, initial: ByteArray) {
         val previous = exit?.takeIf { it.network == network }?.id ?: 0L
-        val id = NativeClient.bindExit(previous, families(properties.linkAddresses.map { it.address }),
-            families(properties.routes.filter { it.isDefaultRoute }.map { it.destination.address }))
+        val id = NativeClient.link(prefs, initial, properties, previous, Locale.getDefault().language == "ru")
+        if (id < 0) return lost(network)
         exit = if (id == 0L) null else Binding(network, id)
     }
 

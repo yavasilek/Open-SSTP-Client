@@ -1,10 +1,15 @@
 mod android;
+mod android_io;
+mod android_link;
+mod android_service;
+mod android_update;
 mod channel;
 mod config;
 mod crypto;
 mod driver;
 mod exit;
 mod ppp;
+mod prefs;
 mod profile;
 mod session;
 mod status;

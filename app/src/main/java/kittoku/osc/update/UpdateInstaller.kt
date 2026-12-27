@@ -15,6 +15,8 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import kittoku.osc.R
+import kittoku.osc.io.NativeClient
+import kittoku.osc.preference.appPreferences
 import kittoku.osc.activity.MainActivity
 import java.io.File
 
@@ -74,7 +76,7 @@ internal object UpdateInstaller {
             sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
                 session.openWrite("base.apk", 0, file.length()).use { out ->
-                    file.inputStream().use { it.copyTo(out) }
+                    check(NativeClient.stage(appPreferences(context), file.absolutePath, out))
                     session.fsync(out)
                 }
                 if (!Updates.canSubmit(context)) {

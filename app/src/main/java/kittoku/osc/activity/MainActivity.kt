@@ -18,7 +18,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.service.quicksettings.TileService
+import kittoku.osc.service.requestTileRefresh
+import kittoku.osc.service.dispatchVpn
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
@@ -34,8 +35,6 @@ import kittoku.osc.control.LiveConnection
 import kittoku.osc.io.NativeClient
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.appPreferences
-import kittoku.osc.preference.ProfileStore
-import kittoku.osc.preference.CURRENT_PROFILE
 import kittoku.osc.update.Updates
 import kittoku.osc.preference.getInstalledAppInfos
 import kittoku.osc.service.ACTION_VPN_CONNECT
@@ -57,7 +56,6 @@ private const val LOGS = 14
 class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickListener,
     SharedPreferences.OnSharedPreferenceChangeListener {
     private val prefs by lazy { appPreferences(this) }
-    private val profiles by lazy { ProfileStore(prefs) }
     // Opaque native editor snapshot, retained on rotation but never saved in a Bundle.
     private var draft: ByteArray? = null
     private var nextProfile: String? = null
@@ -92,7 +90,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         }
     }
 
-    private external fun nativeUi(action: String, value: String, snapshot: ByteArray, editor: ByteArray?)
+    private external fun nativeUi(prefs: SharedPreferences, action: String, value: String, snapshot: ByteArray, editor: ByteArray?)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,7 +103,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         title = getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME
         route = savedInstanceState?.getString("route") ?: "home"
         SstpVpnService.reconcile(prefs)
-        profiles.migrate(getString(R.string.profile))
+        NativeClient.migrate(prefs, getString(R.string.profile))
         draft = lastNonConfigurationInstance as? ByteArray
         if (draft == null && (route == "editor" || route.startsWith("apps:"))) route = "profiles"
         nextProfile = savedInstanceState?.getString("next")
@@ -184,19 +182,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
 
     private fun event(action: String, value: String = "", payload: ByteArray? = draft) {
         val state = JSONObject()
-            .put("selected", profiles.selected)
             .put("switching", switching || permissionPending)
-            .put("automatic", prefs.getBoolean(Updates.AUTO, true))
-            .put("unattended", prefs.getBoolean(Updates.INSTALL, false))
-            .put("update", prefs.getString(Updates.STATUS, ""))
             .put("ready", Updates.ready(this))
-            .put("active", prefs.getBoolean(OscPrefKey.ROOT_STATE, false))
-            .put("established", prefs.getBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false))
-            .put("status", prefs.getString(OscPrefKey.HOME_STATUS, ""))
-            .put("show_connection_details", prefs.getBoolean("show_connection_details", true))
-            .put("lookup_public_ip", prefs.getBoolean("lookup_public_ip", true))
-            .put("advanced", prefs.getBoolean("show_advanced_settings", false))
-            .put("profiles", JSONArray(profiles.names))
             .put("route", route)
             .put("sdk", Build.VERSION.SDK_INT)
             .put("version", BuildConfig.VERSION_NAME)
@@ -207,7 +194,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
                 R.drawable.ui_profiles, R.drawable.ui_chevron, R.drawable.ui_back)))
         if (route.startsWith("apps:")) state.put("apps", appList)
         val bytes = state.toString().toByteArray()
-        try { nativeUi(action, value, bytes, payload) } finally { bytes.fill(0) }
+        try { nativeUi(prefs, action, value, bytes, payload) } finally { bytes.fill(0) }
     }
 
     override fun onClick(view: View) = event(view.tag as String)
@@ -238,23 +225,12 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         box.show()
     }
 
-    fun saved(key: String): ByteArray? = prefs.getString(key, null)?.toByteArray()
-
     fun editor(snapshot: ByteArray, open: Boolean) {
         draft?.fill(0)
         draft = snapshot
         if (open) {
             route = "editor"
             scroll = null
-        }
-        refresh()
-    }
-
-    fun commit(data: ByteArray) {
-        val patch = try { JSONObject(String(data, Charsets.UTF_8)) } finally { data.fill(0) }
-        profiles.apply(patch)
-        if (patch.has(CURRENT_PROFILE) && Build.VERSION.SDK_INT >= 26) {
-            TileService.requestListeningState(this, ComponentName(this, SstpTileService::class.java))
         }
         refresh()
     }
@@ -312,16 +288,17 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
                         startActivityForResult(request, VPN)
                     } else connectSelected()
                 }
-                "disconnect" -> startService(Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_DISCONNECT))
+                "disconnect" -> dispatchVpn(ACTION_VPN_DISCONNECT)
                 "start", "cancel_switch" -> {
                     switching = false
                     nextProfile = null
                     refresh()
                     if (operation == "cancel_switch") return toast(R.string.invalid_profile)
-                    val intent = Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_CONNECT)
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+                    dispatchVpn(ACTION_VPN_CONNECT)
                 }
                 "tile" -> requestVpnTile()
+                "refresh" -> refresh()
+                "tile_refresh" -> requestTileRefresh()
                 "url" -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(arg)))
                 "message" -> Toast.makeText(this, arg, Toast.LENGTH_LONG).show()
                 "close_editor" -> {
@@ -386,7 +363,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         try {
             when (requestCode) {
                 IMPORT -> {
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    val bytes = contentResolver.openInputStream(uri)?.use { NativeClient.readProfile(it) }
                         ?: return toast(R.string.invalid_profile)
                     try { event("import_result", payload = bytes) } finally { bytes.fill(0) }
                 }

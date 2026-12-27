@@ -130,12 +130,54 @@ class NativeUiTest {
     }
 
     @Test fun tileRequiresPermissionAndAValidProfileToConnect() {
-        assertEquals(2, NativeClient.tileState(true, false, null))
-        assertEquals(0, NativeClient.tileState(false, false, null))
-        assertEquals(0, NativeClient.tileState(false, true, "{}".toByteArray()))
+        prefs.edit().putBoolean("ROOT_STATE", true).apply()
+        assertEquals(2, NativeClient.tileState(prefs, false))
+        prefs.edit().putBoolean("ROOT_STATE", false).apply()
+        assertEquals(0, NativeClient.tileState(prefs, false))
+        assertEquals(0, NativeClient.tileState(prefs, true))
         createProfile()
-        val profile = ProfileStore(prefs).load("Дом:1")!!.toString().toByteArray()
-        assertEquals(1, NativeClient.tileState(false, true, profile))
+        assertEquals(1, NativeClient.tileState(prefs, true))
+    }
+
+    @Test fun nativeImportStreamsShortReadsAndRejectsOversizeDocuments() {
+        val raw = ByteArray(32771) { it.toByte() }
+        val chunks = object : java.io.ByteArrayInputStream(raw) {
+            override fun read(bytes: ByteArray, off: Int, len: Int) =
+                super.read(bytes, off, minOf(701, len))
+        }
+        assertArrayEquals(raw, NativeClient.readProfile(chunks))
+        val endless = object : java.io.InputStream() {
+            override fun read() = error("expected buffered reads")
+            override fun read(bytes: ByteArray, off: Int, len: Int) = len
+        }
+        assertNull(NativeClient.readProfile(endless))
+    }
+
+    @Test fun nativeSnapshotPreservesAppSetsAndExcludesOtherRecords() {
+        val apps = (1..1500).map { "app.$it" }.toSet()
+        prefs.edit().putStringSet("ROUTE_SELECTED_APPS", apps)
+            .putString("PROFILE.unrelated", "secret").putString("HOME_USERNAME", "тест").apply()
+        val raw = NativeClient.snapshot(prefs)
+        val data = JSONObject(String(raw))
+        assertEquals("тест", data.getString("HOME_USERNAME"))
+        assertFalse(data.has("PROFILE.unrelated"))
+        assertEquals(1500, data.getJSONArray("ROUTE_SELECTED_APPS").length())
+    }
+
+    @Test fun serviceReconcilesStaleFlagsAndRetainsFailureDetails() {
+        prefs.edit().putBoolean("ROOT_STATE", true).putBoolean("TUNNEL_ESTABLISHED", true)
+            .putString("HOME_STATUS", "stale").apply()
+        NativeClient.service(prefs, "reconcile", "")
+        assertFalse(prefs.getBoolean("ROOT_STATE", true))
+        assertFalse(prefs.getBoolean("TUNNEL_ESTABLISHED", true))
+        assertFalse(prefs.contains("HOME_STATUS"))
+        assertNull(NativeClient.service(prefs, "start", ""))
+        NativeClient.service(prefs, "error", "TLS failed")
+        NativeClient.service(prefs, "stop", "")
+        NativeClient.service(prefs, "reconcile", "")
+        assertEquals("TLS failed", prefs.getString("HOME_STATUS", ""))
+        assertTrue(NativeClient.log(null).matches(Regex("log_osc_[0-9]{14}[.]txt")))
+        assertEquals(1, NativeClient.log("line\nline").count { it == '\n' })
     }
 
     @Test fun switchDisconnectsBeforeApplyingSecondProfile() {
@@ -338,8 +380,6 @@ class NativeUiTest {
         val sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  Open-SSTP-1.10.5.apk"
         val release = """{"tag_name":"v1.10.5","draft":false,"prerelease":false,
             "html_url":"https://github.com/yavasilek/Open-SSTP-Client-Rust/releases/tag/v1.10.5"}"""
-        val request = JSONObject().put("directory",directory.absolutePath).put("installed","1.10.4")
-            .put("arm64",false).put("cached","").put("hash","").put("verify_only",false)
         fun info(code: Long, cert: String = "abcd", name: String = "kittoku.osc") = PackageInfo().apply {
             packageName = name
             versionName = "1.10.5"
@@ -363,34 +403,47 @@ class NativeUiTest {
                 return byteArrayOf()
             }
             override fun metadata(path: String) = ReleaseFiles.packages(info(56), candidate)
-            override fun progress(state: String) = true
         }
-        fun run() = JSONObject(String(NativeClient.checkUpdate(platform, request.toString().toByteArray())))
+        fun run(action: String = "check") = NativeClient.update(prefs, platform, action,
+            "1.10.4", 56, 34, false, directory.absolutePath)
         for (bad in listOf("00  Open-SSTP-1.10.5.apk", "$sums\n$sums", "$sums.old")) {
             platform.manifest = bad
-            assertEquals("invalid", run().getString("status"))
+            assertEquals("invalid", run())
         }
         platform.manifest = sums
         for (bad in listOf(info(57,"abcd","other"),info(57,"1234"),info(56),
             info(55),info(57).apply { versionName = "1.10.6" },info(57).apply { signingInfo = null })) {
             platform.candidate = bad
-            assertEquals("invalid", run().getString("status"))
+            assertEquals("invalid", run())
             assertTrue(directory.listFiles()!!.isEmpty())
         }
         platform.candidate = info(57)
         platform.payload = "bad"
-        assertEquals("invalid", run().getString("status"))
+        assertEquals("invalid", run())
         assertFalse(target.exists())
         platform.payload = "abc"
         val result = run()
-        assertEquals("ready", result.getString("status"))
+        assertEquals("ready", result)
         assertEquals("abc", target.readText())
         platform.network = false
-        request.put("cached", "1.10.5").put("hash", result.getString("hash")).put("verify_only", true)
-        assertEquals("verified", run().getString("status"))
+        assertEquals("verified", run("verify"))
+        assertEquals("1.10.5", run("ready"))
+        assertEquals("", run("submit"))
+        run("enable")
+        run("unattended")
+        assertEquals("1.10.5", run("submit"))
+        prefs.edit().putBoolean("ROOT_STATE", true).apply()
+        assertEquals("", run("manual"))
+        assertEquals("", run("submit"))
+        prefs.edit().putBoolean("ROOT_STATE", false).apply()
+        val session = java.io.ByteArrayOutputStream()
+        assertTrue(NativeClient.stage(prefs, target.absolutePath, session))
+        assertEquals("abc", session.toString())
         target.writeText("changed")
-        assertEquals("invalid", run().getString("status"))
-        request.put("cached", "../1.10.5")
-        assertEquals("invalid", run().getString("status"))
+        assertFalse(NativeClient.stage(prefs, target.absolutePath, java.io.ByteArrayOutputStream()))
+        assertEquals("invalid", run("verify"))
+        assertEquals("", run("ready"))
+        prefs.edit().putString("UPDATE_VERSION", "../1.10.5").putInt("UPDATE_FROM_BUILD", 56).apply()
+        assertEquals("invalid", run("verify"))
     }
 }

@@ -15,19 +15,19 @@ const LATEST: &str = "https://api.github.com/repositories/1487729565/releases/la
 const MAX_APK: usize = 32 * 1024 * 1024;
 const DAY: i64 = 86_400_000;
 
-#[derive(Deserialize)]
+#[derive(Default)]
 pub struct Policy {
-    installed: String,
-    version: String,
-    from: i32,
-    build: i32,
-    enabled: bool,
-    unattended: bool,
-    vpn: bool,
-    sdk: i32,
-    last: i64,
-    now: i64,
-    directory: PathBuf,
+    pub installed: String,
+    pub version: String,
+    pub from: i32,
+    pub build: i32,
+    pub enabled: bool,
+    pub unattended: bool,
+    pub vpn: bool,
+    pub sdk: i32,
+    pub last: i64,
+    pub now: i64,
+    pub directory: PathBuf,
 }
 
 impl Policy {
@@ -87,14 +87,13 @@ pub trait Platform {
     fn progress(&mut self, state: &str) -> bool;
 }
 
-#[derive(Deserialize)]
 pub struct Request {
-    directory: PathBuf,
-    installed: String,
-    arm64: bool,
-    cached: String,
-    hash: String,
-    verify_only: bool,
+    pub directory: PathBuf,
+    pub installed: String,
+    pub arm64: bool,
+    pub cached: String,
+    pub hash: String,
+    pub verify_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -114,27 +113,43 @@ enum Error {
 use Error::*;
 
 fn verify(platform: &mut impl Platform, path: &Path, v: &str, hash: &str) -> Result<(), Error> {
-    let mut file = fs::File::open(path).map_err(|_| Invalid)?;
-    if !(1..=MAX_APK as u64).contains(&file.metadata().map_err(|_| Invalid)?.len()) {
-        return Err(Invalid);
-    }
-    let mut sha = Sha256::new();
-    let mut buffer = [0u8; 16384];
-    let mut remaining = MAX_APK;
-    loop {
-        let n = file.read(&mut buffer).map_err(|_| Invalid)?;
-        if n == 0 {
-            break;
-        }
-        remaining = remaining.checked_sub(n).ok_or(Invalid)?;
-        sha.update(&buffer[..n]);
-    }
-    if format!("{:x}", sha.finalize()) != hash
+    if !stream_verified(path, hash, |_| true)
         || !compatible(&platform.metadata(path).ok_or(Invalid)?, v)
     {
         return Err(Invalid);
     }
     Ok(())
+}
+
+// Also check the exact bytes written into an uncommitted PackageInstaller
+// session. The caller must abandon the session on any error or mismatch.
+pub fn stream_verified(path: &Path, hash: &str, mut write: impl FnMut(&[u8]) -> bool) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if !(1..=MAX_APK as u64).contains(&metadata.len()) {
+        return false;
+    }
+    let mut sha = Sha256::new();
+    let mut buffer = [0u8; 16384];
+    let mut remaining = metadata.len() as usize;
+    loop {
+        let Ok(n) = file.read(&mut buffer) else {
+            return false;
+        };
+        if n == 0 {
+            break;
+        }
+        if n > remaining || !write(&buffer[..n]) {
+            return false;
+        }
+        remaining -= n;
+        sha.update(&buffer[..n]);
+    }
+    remaining == 0 && format!("{:x}", sha.finalize()) == hash
 }
 
 fn fetch(
@@ -213,10 +228,8 @@ fn execute(platform: &mut impl Platform, req: Request) -> Result<Value, Error> {
     Ok(json!({"status":"ready","version":p.version,"hash":hash}))
 }
 
-pub fn run(platform: &mut impl Platform, input: &[u8]) -> Value {
-    let result = serde_json::from_slice(input)
-        .map_err(|_| Invalid)
-        .and_then(|req| execute(platform, req));
+pub fn run(platform: &mut impl Platform, req: Request) -> Value {
+    let result = execute(platform, req);
     result.unwrap_or_else(|err| {
         json!({"status":match err {
             Invalid => "invalid", Failed => "failed", Cancelled => ""

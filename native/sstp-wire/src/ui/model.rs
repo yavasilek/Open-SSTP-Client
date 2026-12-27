@@ -158,6 +158,8 @@ impl State {
         }
         self.profiles.sort_by_cached_key(|name| name.to_lowercase());
         if let Some(apps) = self.apps.as_mut() {
+            let mut seen = BTreeSet::new();
+            apps.retain(|(id, _)| seen.insert(id.clone()));
             apps.sort_by_cached_key(|(_, label)| label.to_lowercase());
         }
         Ok(())
