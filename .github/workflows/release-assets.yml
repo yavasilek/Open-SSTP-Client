@@ -1,0 +1,75 @@
+name: Attach Android release assets
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable tag to check (leave blank for v1.10.6 and v1.10.7)
+        required: false
+        type: string
+  # Backfill already published releases when this workflow is added.
+  push:
+    branches: [main]
+    paths: [.github/workflows/release-assets.yml]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-assets
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    if: github.repository_id == '1487729565' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Verify tagged APKs and upload missing files
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$TAG" ]]; then
+            tags=("$TAG")
+          else
+            published=$(gh release list --limit 100 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName')
+            tags=()
+            for tag in v1.10.6 v1.10.7; do
+              if grep -Fxq "$tag" <<<"$published"; then tags+=("$tag"); fi
+            done
+          fi
+
+          for tag in "${tags[@]}"; do
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            version=${tag#v}
+            apk="Open-SSTP-$version.apk"
+            arm="Open-SSTP-$version-arm64.apk"
+            sums="SHA256SUMS-$version.txt"
+            cd "$(mktemp -d)"
+            for file in "$apk" "$arm" "$sums"; do
+              curl --fail --silent --show-error --retry 3 --max-time 90 \
+                "https://raw.githubusercontent.com/$GH_REPO/$tag/downloads/$file" -o "$file"
+            done
+            # Only hash the two expected files, never paths read from a manifest.
+            sha256sum "$apk" "$arm" | LC_ALL=C sort > expected
+            LC_ALL=C sort "$sums" | diff -u expected -
+
+            existing=$(gh release view "$tag" --json assets,isDraft,isPrerelease \
+              --jq 'if .isDraft or .isPrerelease then error("Expected a stable release") else .assets[].name end')
+            missing=()
+            for file in "$apk" "$arm" "$sums"; do
+              if ! grep -Fxq "$file" <<<"$existing"; then missing+=("$file"); fi
+            done
+            if (( ${#missing[@]} )); then gh release upload "$tag" "${missing[@]}"; fi
+            for file in "$apk" "$arm" "$sums"; do
+              gh release download "$tag" --pattern "$file" --output "published-$file"
+              cmp "$file" "published-$file"
+            done
+            echo "Verified three release assets for $tag" >> "$GITHUB_STEP_SUMMARY"
+          done
