@@ -1,11 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
-    <kittoku.osc.preference.custom.HomeHostnamePreference android:key="HOME_HOSTNAME"/>
-    <kittoku.osc.preference.custom.HomeUsernamePreference android:key="HOME_USERNAME"/>
-    <kittoku.osc.preference.custom.HomePasswordPreference android:key="HOME_PASSWORD"/>
-    <kittoku.osc.preference.custom.HomeConnectorPreference android:key="HOME_CONNECTOR" />
+    <kittoku.osc.preference.custom.StringPreference
+        android:key="HOME_HOSTNAME"
+        android:title="Hostname" />
+    <kittoku.osc.preference.custom.StringPreference
+        android:key="HOME_USERNAME"
+        android:title="Username" />
+    <kittoku.osc.preference.custom.PasswordPreference
+        android:key="HOME_PASSWORD"
+        android:title="Password" />
+    <kittoku.osc.preference.custom.HomeConnectorPreference
+        android:key="HOME_CONNECTOR" />
 
     <PreferenceCategory>
-        <kittoku.osc.preference.custom.HomeStatusPreference android:key="HOME_STATUS"/>
+        <kittoku.osc.preference.custom.HomeStatusPreference
+            android:key="HOME_STATUS"
+            android:title="Current Status" />
     </PreferenceCategory>
 </PreferenceScreen>

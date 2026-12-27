@@ -7,7 +7,7 @@ use std::{
 use zeroize::Zeroize;
 
 // These are the same five maps used in exported profiles since the Kotlin client.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     #[serde(default)]
@@ -37,20 +37,6 @@ pub const CHAP: &str = "MSCHAPv2";
 pub const EAP: &str = "EAP-MSCHAPv2";
 
 impl Profile {
-    pub fn parse(data: &[u8]) -> Result<Self> {
-        let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-        let profile: Self = serde_json::from_slice(data).map_err(|_| "PROFILE: Invalid JSON")?;
-        if profile.string_setting.is_empty()
-            && profile.int_setting.is_empty()
-            && profile.boolean_setting.is_empty()
-            && profile.uri_setting.is_empty()
-            && profile.set_setting.is_empty()
-        {
-            return Err("PROFILE: Empty profile");
-        }
-        Ok(profile)
-    }
-
     pub fn string(&self, key: &str) -> &str {
         self.string_setting
             .get(key)
@@ -59,30 +45,17 @@ impl Profile {
     }
 
     pub fn flag(&self, key: &str) -> bool {
-        self.boolean_setting.get(key).copied().unwrap_or(matches!(
-            key,
-            "SSL_DO_VERIFY"
-                | "PPP_IPv4_ENABLED"
-                | "DNS_DO_REQUEST_ADDRESS"
-                | "ROUTE_DO_ADD_DEFAULT_ROUTE"
-        ))
+        self.boolean_setting.get(key).copied().unwrap_or_default()
     }
 
     pub fn int(&self, key: &str) -> i32 {
-        self.int_setting.get(key).copied().unwrap_or(match key {
-            "SSL_PORT" => 443,
-            "PROXY_PORT" => 8080,
-            "PPP_MRU" | "PPP_MTU" => 1500,
-            "PPP_AUTH_TIMEOUT" | "RECONNECTION_COUNT" => 3,
-            "RECONNECTION_INTERVAL" => 10,
-            _ => 0,
-        })
+        self.int_setting.get(key).copied().unwrap_or_default()
     }
 
     pub fn auth(&self, name: &str) -> bool {
         self.set_setting
             .get("PPP_AUTH_PROTOCOLS")
-            .map_or(name == PAP || name == CHAP, |s| s.iter().any(|v| v == name))
+            .is_some_and(|s| s.iter().any(|v| v == name))
     }
 
     pub fn host(&self) -> &str {
@@ -124,14 +97,7 @@ impl Profile {
         if self.flag("SSL_DO_USE_CUSTOM_SNI") && !check_host(self.string("SSL_CUSTOM_SNI")) {
             return Err("SSL: Invalid SNI hostname");
         }
-        if self.flag("SSL_DO_SPECIFY_CERT")
-            && self
-                .uri_setting
-                .get("SSL_CERT_DIR")
-                .is_none_or(String::is_empty)
-        {
-            return Err("CERT: Select a trusted certificates folder in Advanced settings.");
-        }
+        self.cert_directory()?;
         if self.flag("SSL_DO_SELECT_SUITES")
             && self.set_setting.get("SSL_SUITES").is_none_or(Vec::is_empty)
         {
@@ -229,7 +195,7 @@ impl Profile {
             if ip == [0; 4] {
                 return Err("IPv4: ERR_INVALID_ADDRESS");
             }
-            plan.addresses.push((Ipv4Addr::from(ip).to_string(), 32));
+            plan.addresses.push((IpAddr::from(ip), 32));
         }
         if self.flag("PPP_IPv6_ENABLED") {
             if id == [0; 8] {
@@ -237,7 +203,7 @@ impl Profile {
             }
             let addr = (0xfe80u128 << 112) | u128::from(u64::from_be_bytes(id));
             plan.addresses
-                .push((std::net::Ipv6Addr::from(addr).to_string(), 64));
+                .push((std::net::Ipv6Addr::from(addr).into(), 64));
         }
         if let Some(custom) = self.custom_dns()? {
             plan.dns.push(custom.to_string());
@@ -250,7 +216,7 @@ impl Profile {
         }
         if self.flag("ROUTE_DO_ENABLE_APP_BASED_RULE") {
             plan.apps = Some(AppRules {
-                allow: self.string("ROUTE_APP_LIST_TYPE") != "Disallowed Apps",
+                allow: self.string("ROUTE_APP_LIST_TYPE") != crate::profile::DISALLOWED,
                 packages: self
                     .set_setting
                     .get("ROUTE_SELECTED_APPS")
@@ -265,7 +231,7 @@ impl Profile {
 #[derive(Serialize)]
 pub struct Network {
     pub mtu: u16,
-    pub addresses: Vec<(String, u8)>,
+    pub addresses: Vec<(IpAddr, u8)>,
     pub dns: Vec<String>,
     pub routes: Vec<(String, u8)>,
     pub apps: Option<AppRules>,

@@ -22,7 +22,7 @@ internal class SstpTileService : TileService() {
 
     private val listener by lazy {
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == OscPrefKey.ROOT_STATE.name) {
+            if (key == OscPrefKey.ROOT_STATE) {
                 updateTileState()
             }
         }

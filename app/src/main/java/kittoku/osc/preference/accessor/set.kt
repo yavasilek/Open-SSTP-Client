@@ -1,17 +1,17 @@
 package kittoku.osc.preference.accessor
 
 import android.content.SharedPreferences
-import kittoku.osc.preference.DEFAULT_SET_MAP
-import kittoku.osc.preference.OscPrefKey
+import kittoku.osc.preference.defaults
+import kittoku.osc.preference.strings
 
 
-internal fun getSetPrefValue(key: OscPrefKey, prefs: SharedPreferences): Set<String> {
-    return prefs.getStringSet(key.name, DEFAULT_SET_MAP[key]!!)!!
+internal fun getSetPrefValue(key: String, prefs: SharedPreferences): Set<String> {
+    return prefs.getStringSet(key, defaults.optJSONArray(key)?.strings()?.toSet() ?: emptySet())!!
 }
 
-internal fun setSetPrefValue(value: Set<String>, key: OscPrefKey, prefs: SharedPreferences) {
+internal fun setSetPrefValue(value: Set<String>, key: String, prefs: SharedPreferences) {
     prefs.edit().also {
-        it.putStringSet(key.name, value)
+        it.putStringSet(key, value)
         it.apply()
     }
 }

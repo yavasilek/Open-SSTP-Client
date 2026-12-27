@@ -13,6 +13,7 @@ import kittoku.osc.activity.BLANK_ACTIVITY_TYPE_APPS
 import kittoku.osc.activity.BlankActivity
 import kittoku.osc.activity.EXTRA_KEY_TYPE
 import kittoku.osc.preference.OscPrefKey
+import kittoku.osc.preference.settingOptions
 import kittoku.osc.preference.accessor.setURIPrefValue
 import kittoku.osc.preference.custom.DirectoryPreference
 import kittoku.osc.preference.custom.RouteSelectedAppsPreference
@@ -53,9 +54,9 @@ internal class SettingFragment : PreferenceFragmentCompat() {
         setPreferencesFromResource(R.xml.settings, rootKey)
         prefs = preferenceManager.sharedPreferences!!
 
-        certDirPref = findPreference(OscPrefKey.SSL_CERT_DIR.name)!!
-        logDirPref = findPreference(OscPrefKey.LOG_DIR.name)!!
-        selectAppsPref = findPreference(OscPrefKey.ROUTE_SELECTED_APPS.name)!!
+        certDirPref = findPreference(OscPrefKey.SSL_CERT_DIR)!!
+        logDirPref = findPreference(OscPrefKey.LOG_DIR)!!
+        selectAppsPref = findPreference(OscPrefKey.ROUTE_SELECTED_APPS)!!
 
         setCertDirListener()
         setLogDirListener()
@@ -65,25 +66,7 @@ internal class SettingFragment : PreferenceFragmentCompat() {
 
     private fun attachAdvancedSettings() {
         val toggle = requireNotNull(findPreference<SwitchPreferenceCompat>("show_advanced_settings"))
-        val advancedKeys = listOf(
-            "proxy_settings",
-            "ppp_layer_settings",
-            "ppp_network_settings",
-            "log_settings",
-            OscPrefKey.SSL_VERSION.name,
-            OscPrefKey.SSL_DO_VERIFY.name,
-            OscPrefKey.SSL_DO_SPECIFY_CERT.name,
-            OscPrefKey.SSL_CERT_DIR.name,
-            OscPrefKey.SSL_DO_SELECT_SUITES.name,
-            OscPrefKey.SSL_SUITES.name,
-            OscPrefKey.SSL_DO_USE_CUSTOM_SNI.name,
-            OscPrefKey.SSL_CUSTOM_SNI.name,
-            OscPrefKey.PPP_AUTH_TIMEOUT.name,
-            OscPrefKey.DNS_DO_USE_CUSTOM_SERVER.name,
-            OscPrefKey.DNS_CUSTOM_ADDRESS.name,
-            OscPrefKey.RECONNECTION_COUNT.name,
-            OscPrefKey.RECONNECTION_INTERVAL.name,
-        )
+        val advancedKeys = settingOptions("advanced")
         val advancedPreferences = advancedKeys.map { requireNotNull(findPreference<Preference>(it)) }
         advancedPreferences.forEach { it.isVisible = toggle.isChecked }
         toggle.setOnPreferenceChangeListener { _, value ->

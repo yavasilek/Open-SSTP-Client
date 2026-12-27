@@ -1,31 +1,24 @@
 package kittoku.osc.control
 
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import java.io.BufferedOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal class LogWriter(stream: OutputStream) {
+    private val output = stream.buffered()
+    private val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
 
-internal class LogWriter(logOutput: OutputStream) {
-    private val mutex = Mutex()
-    private val outputStream = BufferedOutputStream(logOutput)
-    private val currentTime: String
-        get() = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault()).format(Date())
-
-    internal fun write(message: String) {
-        // use directly if it's cannot be race condition, like onCreate and onDestroy
-        outputStream.write("[$currentTime] $message\n".toByteArray(Charsets.UTF_8))
+    @Synchronized
+    fun write(message: String) {
+        try {
+            output.write(("[" + format.format(Date()) + "] $message\n").toByteArray())
+        } catch (_: IOException) {
+            // Revoking document permissions must not terminate a VPN session.
+        }
     }
 
-    internal suspend fun report(message: String) {
-        mutex.withLock { write(message) }
-    }
-
-    internal fun close() {
-        outputStream.flush()
-        outputStream.close()
-    }
+    @Synchronized
+    fun close() = output.close()
 }

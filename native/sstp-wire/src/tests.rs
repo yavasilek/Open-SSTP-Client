@@ -35,8 +35,8 @@ impl Transport for Peer {
     fn connect(&mut self, _host: &str, _port: i32) -> Result<()> {
         Ok(())
     }
-    fn start_tls(&mut self, host: &str, port: i32) -> Result<Vec<u8>> {
-        assert_eq!((host, port), ("vpn.example", 443));
+    fn start_tls(&mut self, cfg: &Profile) -> Result<Vec<u8>> {
+        assert_eq!((cfg.host(), cfg.int("SSL_PORT")), ("vpn.example", 443));
         self.tls = true;
         Ok(vec![0x30, 0])
     }
@@ -114,7 +114,7 @@ fn connect_pap_ipcp_data_echo_disconnect() {
         ]
     );
     let plan = peer.plan.unwrap();
-    assert_eq!(plan.addresses, vec![("10.9.16.2".into(), 32)]);
+    assert_eq!(plan.addresses, vec![("10.9.16.2".parse().unwrap(), 32)]);
     assert_eq!(plan.routes, vec![("0.0.0.0".into(), 0)]);
     assert_eq!(plan.dns, vec!["10.9.16.1"]);
     assert!(plan.apps.is_none());
@@ -270,7 +270,7 @@ fn negotiated_ipv6_and_custom_routes() {
     n.revise(&cfg, IPV6CP, 3, &[1, 10, 0, 0, 0, 0, 0, 0, 0, 1])
         .unwrap();
     let plan = cfg.network([10, 0, 0, 1], [0; 4], n.ipv6).unwrap();
-    assert_eq!(plan.addresses[1], ("fe80::1".into(), 64));
+    assert_eq!(plan.addresses[1], ("fe80::1".parse().unwrap(), 64));
     assert_eq!(
         plan.routes,
         vec![

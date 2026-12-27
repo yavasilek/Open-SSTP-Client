@@ -13,7 +13,6 @@ import kittoku.osc.extension.removeTemporaryPreferences
 import kittoku.osc.preference.PROFILE_KEY_HEADER
 import kittoku.osc.preference.deserializeProfile
 import kittoku.osc.preference.importProfile
-import kittoku.osc.preference.summarizeProfile
 
 
 internal class ProfilesFragment : PreferenceFragmentCompat() {
@@ -46,7 +45,7 @@ internal class ProfilesFragment : PreferenceFragmentCompat() {
     }
 
     private fun showLoadDialog(key: String) {
-        val profile = deserializeProfile(prefs.getString(key, null)!!)
+        val profile = prefs.getString(key, null)?.let { deserializeProfile(it.toByteArray()) }
         if (profile == null) {
             Toast.makeText(requireContext(), "INVALID PROFILE", Toast.LENGTH_SHORT).show()
             return
@@ -54,7 +53,7 @@ internal class ProfilesFragment : PreferenceFragmentCompat() {
 
         AlertDialog.Builder(requireContext()).also {
             it.setTitle(key.substringAfter(PROFILE_KEY_HEADER))
-            it.setMessage(summarizeProfile(profile))
+            it.setMessage(profile.getString("summary"))
 
             it.setPositiveButton("LOAD") { _, _ ->
                 importProfile(profile, prefs)

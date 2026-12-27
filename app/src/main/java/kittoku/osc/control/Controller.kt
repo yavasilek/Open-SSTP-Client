@@ -1,146 +1,116 @@
 package kittoku.osc.control
 
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.preference.PreferenceManager
 import kittoku.osc.io.NativeClient
-import kittoku.osc.preference.OscPrefKey
-import kittoku.osc.preference.accessor.getBooleanPrefValue
-import kittoku.osc.preference.accessor.getIntPrefValue
-import kittoku.osc.preference.accessor.resetReconnectionLife
-import kittoku.osc.preference.serializeProfile
+import kittoku.osc.io.NativePlatform
+import kittoku.osc.preference.preferenceSnapshot
 import kittoku.osc.service.NOTIFICATION_ERROR_ID
+import kittoku.osc.service.NOTIFICATION_RECONNECT_CHANNEL
+import kittoku.osc.service.NOTIFICATION_RECONNECT_ID
 import kittoku.osc.service.SstpVpnService
 import kittoku.osc.terminal.IPTerminal
 import kittoku.osc.terminal.PlatformFailure
 import kittoku.osc.terminal.SSLTerminal
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
-// JNI callbacks are synchronous on two IO workers. The protocol and the
-// uplink have separate buffers and serialize their writes to the TLS stream.
-internal class Controller(private val service: SstpVpnService) {
+// Android lifecycle and blocking platform calls. The same JNI invocation
+// owns the session and every reconnect, off the main looper.
+internal class Controller(private val service: SstpVpnService) : NativePlatform {
     private val prefs = PreferenceManager.getDefaultSharedPreferences(service)
-    private val socket = SSLTerminal(service, prefs)
-    private val vpn = IPTerminal(service)
-    private val snapshot = serializeProfile(prefs).toByteArray()
-    private val stopping = AtomicBoolean(false)
+    @Volatile private var socket: SSLTerminal? = null
+    @Volatile private var stopping = false
     @Volatile private var finished = false
-    @Volatile private var stage = "SSL"
-    @Volatile private var uplinkFailure: String? = null
     private var observer: NetworkObserver? = null
-    private var uplink: Job? = null
+    private var vpn: IPTerminal? = null
 
-    fun launchJobMain() {
-        service.scope.launch {
-            val error = try {
-                if (stopping.get()) null else NativeClient.run(this@Controller, snapshot)
+    fun start() {
+        val snapshot = preferenceSnapshot(prefs)
+        thread(name = "SSTP-service") {
+            try {
+                NativeClient.run(this, snapshot, Build.VERSION.SDK_INT)?.let { onNotice(it, false) }
             } catch (e: Exception) {
-                describe(e, stage)
+                onNotice("VPN: " + errorDetail(e), false)
             } catch (_: LinkageError) {
-                "VPN: Rust library unavailable"
+                onNotice("VPN: Rust library unavailable", false)
             } finally {
                 snapshot.fill(0)
+                closeSocket()
+                endAttempt()
                 finished = true
-                closeSocket()
-                // Rust may still be duplicating the Android descriptor on
-                // its other worker. Keep the original alive until it exits.
-                withContext(NonCancellable) { uplink?.join() }
-                closeResources()
+                service.close()
             }
-            val failure = uplinkFailure ?: error
-            if (!stopping.get() && failure != null) {
-                service.notifyError(failure)
-                try { service.logWriter?.report(failure) } catch (_: IOException) { }
-                if (getBooleanPrefValue(OscPrefKey.RECONNECTION_ENABLED, prefs) &&
-                    getIntPrefValue(OscPrefKey.RECONNECTION_LIFE, prefs) > 0 && !stopping.get()
-                ) {
-                    service.launchJobReconnect()
-                    return@launch
-                }
-            }
-            service.close()
         }
     }
 
-    private fun describe(error: Exception, operation: String): String {
-        if (error is PlatformFailure) return error.status
-        val causes = generateSequence<Throwable>(error) { it.cause }.take(4)
+    override fun errorDetail(error: Throwable): String =
+        if (error is PlatformFailure) error.status
+        else generateSequence(error) { it.cause }.take(4)
             .map { it.javaClass.simpleName }.distinct().joinToString(" / ")
-        return "$operation: $causes"
+
+    override fun onNotice(message: String, retry: Boolean) {
+        if (stopping) return
+        if (retry) service.notifyMessage(message, NOTIFICATION_RECONNECT_ID, NOTIFICATION_RECONNECT_CHANNEL)
+        else service.notifyError(message)
+        service.logWriter?.write(message)
     }
 
-    fun connectSocket(host: String, port: Int) = socket.connect(host, port)
-
-    fun startTls(host: String, port: Int): ByteArray {
-        val certificate = socket.startTls(host, port)
-        stage = "SSTP_REQUEST"
-        return certificate
+    override fun connectSocket(host: String, port: Int, timeout: Int, readTimeout: Int) {
+        service.cancelNotification(NOTIFICATION_RECONNECT_ID)
+        val current = SSLTerminal(service)
+        socket = current
+        if (stopping) throw PlatformFailure("VPN: Stopped")
+        current.connect(host, port, timeout, readTimeout)
     }
 
-    fun readNetwork(buffer: ByteArray, size: Int): Int =
-        if (stopping.get()) -2 else socket.read(buffer, size)
+    override fun prepareTls(host: String, port: Int, directory: String) =
+        checkNotNull(socket).prepareTls(host, port, directory)
 
-    fun writeNetwork(buffer: ByteArray, size: Int) = socket.write(buffer, size)
+    override fun startTls(plan: ByteArray) = checkNotNull(socket).startTls(plan)
+    override fun readNetwork(buffer: ByteArray, size: Int) = checkNotNull(socket).read(buffer, size)
+    override fun writeNetwork(buffer: ByteArray, size: Int) = checkNotNull(socket).write(buffer, size)
 
-    @Synchronized
-    fun openTunnel(plan: ByteArray): Int {
-        if (stopping.get()) throw PlatformFailure("VPN: Stopped")
-        stage = "IP"
-        val fd = vpn.open(plan)
-        observer = NetworkObserver(service, prefs, socket.session(), vpn.apps)
+    override fun openTunnel(plan: ByteArray): Int {
+        if (stopping) throw PlatformFailure("VPN: Stopped")
+        val current = IPTerminal(service)
+        vpn = current
+        val fd = current.open(plan)
+        observer = NetworkObserver(service, prefs, checkNotNull(socket).session(), current)
         service.cancelNotification(NOTIFICATION_ERROR_ID)
-        resetReconnectionLife(prefs)
-        stage = "SSTP_CONTROL"
-        uplink = service.scope.launch {
-            val error = try {
-                NativeClient.pump(this@Controller, fd, vpn.mtu, vpn.ipv4, vpn.ipv6)
-            } catch (e: Exception) {
-                describe(e, "OUTGOING")
-            } catch (_: LinkageError) {
-                "OUTGOING: Rust library unavailable"
-            }
-            if (error != null && !stopping.get() && !finished) {
-                uplinkFailure = error
-                closeSocket()
-            }
-        }
         return fd
     }
 
-    fun isStopping(): Boolean = stopping.get() || finished
+    override fun isStopping() = stopping
 
-    fun disconnect(): Boolean {
-        stopping.set(true)
-        if (finished) return false
-        // Allow one read timeout for a graceful SSTP disconnect. A blocked
-        // handshake or write must not prevent Android from releasing the VPN.
-        service.scope.launch {
-            delay(1500)
+    override fun closeSocket() {
+        try { socket?.close() } catch (_: IOException) { }
+    }
+
+    override fun endAttempt() {
+        observer?.close()
+        observer = null
+        try { vpn?.close() } catch (_: IOException) { }
+        vpn = null
+        socket = null
+    }
+
+    fun disconnect() {
+        stopping = true
+        // Give the native driver a read timeout to send Call Disconnect.
+        // Android must also be able to stop a blocked platform handshake.
+        Handler(Looper.getMainLooper()).postDelayed({
             if (!finished) {
                 closeSocket()
                 service.close()
             }
-        }
-        return true
+        }, 1500)
     }
 
     fun onServiceDestroyed() {
-        stopping.set(true)
+        stopping = true
         closeSocket()
-    }
-
-    private fun closeSocket() {
-        try { socket.close() } catch (_: IOException) { }
-    }
-
-    @Synchronized
-    private fun closeResources() {
-        observer?.close()
-        observer = null
-        try { vpn.close() } catch (_: IOException) { }
     }
 }

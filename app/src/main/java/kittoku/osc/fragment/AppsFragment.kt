@@ -16,7 +16,7 @@ import kittoku.osc.preference.TEMP_KEY_HEADER
 import kittoku.osc.preference.accessor.getBooleanPrefValue
 import kittoku.osc.preference.accessor.getSetPrefValue
 import kittoku.osc.preference.accessor.setSetPrefValue
-import kittoku.osc.preference.custom.RouteDoShowBackgroundAppsPreference
+import kittoku.osc.preference.custom.SwitchPreference
 import kittoku.osc.preference.getInstalledAppInfos
 
 
@@ -98,7 +98,7 @@ internal class AppsFragment : PreferenceFragmentCompat() {
     }
 
     private fun attachSwitchListener() {
-        findPreference<RouteDoShowBackgroundAppsPreference>(OscPrefKey.ROUTE_DO_SHOW_BACKGROUND_APPS.name)!!.also {
+        findPreference<SwitchPreference>(OscPrefKey.ROUTE_DO_SHOW_BACKGROUND_APPS)!!.also {
             it.onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newState ->
                 updateEachAppPreference(newState as Boolean)
 

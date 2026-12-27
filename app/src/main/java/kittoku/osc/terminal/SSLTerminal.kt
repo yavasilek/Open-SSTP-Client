@@ -2,7 +2,9 @@ package kittoku.osc.terminal
 
 import android.app.PendingIntent
 import android.content.Intent
-import android.content.SharedPreferences
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.documentfile.provider.DocumentFile
@@ -12,11 +14,6 @@ import kittoku.osc.activity.BlankActivity
 import kittoku.osc.activity.EXTRA_KEY_CERT
 import kittoku.osc.activity.EXTRA_KEY_FILENAME
 import kittoku.osc.activity.EXTRA_KEY_TYPE
-import kittoku.osc.preference.OscPrefKey
-import kittoku.osc.preference.accessor.getBooleanPrefValue
-import kittoku.osc.preference.accessor.getSetPrefValue
-import kittoku.osc.preference.accessor.getStringPrefValue
-import kittoku.osc.preference.accessor.getURIPrefValue
 import kittoku.osc.service.NOTIFICATION_CERTIFICATE_CHANNEL
 import kittoku.osc.service.NOTIFICATION_CERTIFICATE_ID
 import kittoku.osc.service.SstpVpnService
@@ -45,31 +42,23 @@ internal class PlatformFailure(val status: String) : Exception(status)
 
 // The Android trust store, SAF certificate access and protected socket stay
 // on the platform. The Rust driver owns the HTTP and SSTP byte streams.
-internal class SSLTerminal(private val service: SstpVpnService, prefs: SharedPreferences) {
+internal class SSLTerminal(private val service: SstpVpnService) {
     private val socket = Socket()
     private lateinit var input: InputStream
     private lateinit var output: OutputStream
     private lateinit var tls: SSLSocket
-    private val version = getStringPrefValue(OscPrefKey.SSL_VERSION, prefs)
-    private val enabledSuites = getSetPrefValue(OscPrefKey.SSL_SUITES, prefs)
-    private val verify = getBooleanPrefValue(OscPrefKey.SSL_DO_VERIFY, prefs)
-    private val customSni = getBooleanPrefValue(OscPrefKey.SSL_DO_USE_CUSTOM_SNI, prefs)
-    private val sni = getStringPrefValue(OscPrefKey.SSL_CUSTOM_SNI, prefs)
-    private val customSuites = getBooleanPrefValue(OscPrefKey.SSL_DO_SELECT_SUITES, prefs)
-    private val customCerts = getBooleanPrefValue(OscPrefKey.SSL_DO_SPECIFY_CERT, prefs)
-    private val certDir = getURIPrefValue(OscPrefKey.SSL_CERT_DIR, prefs)
 
-    fun connect(host: String, port: Int) {
-        socket.connect(InetSocketAddress(host, port), 10_000)
+    fun connect(host: String, port: Int, timeout: Int, readTimeout: Int) {
+        socket.connect(InetSocketAddress(host, port), timeout)
         if (!service.protect(socket)) throw PlatformFailure("VPN: Grant VPN permission again")
-        socket.soTimeout = 1_000
+        socket.soTimeout = readTimeout
         input = socket.getInputStream()
         output = socket.getOutputStream()
     }
 
-    private fun trustManagers(): Array<TrustManager> {
+    private fun trustManagers(certDir: Uri): Array<TrustManager> {
         val error = "CERT: Select the trusted certificates folder again in Advanced settings."
-        val directory = certDir?.let { DocumentFile.fromTreeUri(service, it) }
+        val directory = DocumentFile.fromTreeUri(service, certDir)
         if (directory == null || !directory.canRead()) throw PlatformFailure(error)
         val factory = CertificateFactory.getInstance("X.509")
         val store = KeyStore.getInstance(KeyStore.getDefaultType())
@@ -89,25 +78,29 @@ internal class SSLTerminal(private val service: SstpVpnService, prefs: SharedPre
         }.trustManagers
     }
 
-    fun startTls(host: String, port: Int): ByteArray {
-        val context = if (customCerts) {
-            SSLContext.getInstance("TLS").apply { init(null, trustManagers(), null) }
-        } else SSLContext.getDefault()
-
+    fun prepareTls(host: String, port: Int, directory: String): ByteArray {
+        val context = if (directory.isEmpty()) SSLContext.getDefault() else {
+            SSLContext.getInstance("TLS").apply { init(null, trustManagers(Uri.parse(directory)), null) }
+        }
         tls = context.socketFactory.createSocket(socket, host, port, true) as SSLSocket
         tls.useClientMode = true
-        tls.soTimeout = 10_000
-        if (version != "DEFAULT") {
-            if (version !in tls.supportedProtocols) throw PlatformFailure("SSL: Unsupported TLS version")
-            tls.enabledProtocols = arrayOf(version)
+        return JSONObject()
+            .put("versions", JSONArray(tls.supportedProtocols.toList()))
+            .put("suites", JSONArray(tls.supportedCipherSuites.toList()))
+            .toString().toByteArray()
+    }
+
+    fun startTls(plan: ByteArray): ByteArray {
+        val config = JSONObject(String(plan, Charsets.UTF_8))
+        tls.soTimeout = config.getInt("handshake_ms")
+        if (!config.isNull("version")) tls.enabledProtocols = arrayOf(config.getString("version"))
+        config.optJSONArray("suites")?.let { suites ->
+            tls.enabledCipherSuites = Array(suites.length(), suites::getString)
         }
-        if (customSuites) {
-            val suites = tls.supportedCipherSuites.filter { it in enabledSuites }
-            if (suites.isEmpty()) throw PlatformFailure("SSL: No supported cipher suites")
-            tls.enabledCipherSuites = suites.toTypedArray()
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && customSni) {
-            tls.sslParameters = tls.sslParameters.also { it.serverNames = listOf(SNIHostName(sni)) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !config.isNull("sni")) {
+            tls.sslParameters = tls.sslParameters.also {
+                it.serverNames = listOf(SNIHostName(config.getString("sni")))
+            }
         }
 
         try {
@@ -118,10 +111,12 @@ internal class SSLTerminal(private val service: SstpVpnService, prefs: SharedPre
             cause.certPath?.certificates?.firstOrNull()?.let { notifyUntrustedCertificate(it) }
             throw PlatformFailure("CERT_PATH: ERR_VERIFICATION_FAILED")
         }
-        if (verify && !HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.session)) {
+        if (config.getBoolean("verify") &&
+            !HttpsURLConnection.getDefaultHostnameVerifier().verify(config.getString("host"), tls.session)
+        ) {
             throw PlatformFailure("SSL: ERR_VERIFICATION_FAILED")
         }
-        tls.soTimeout = 1_000
+        tls.soTimeout = config.getInt("read_ms")
         input = BufferedInputStream(tls.inputStream)
         output = tls.outputStream
         return tls.session.peerCertificates.first().encoded

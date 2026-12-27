@@ -28,8 +28,13 @@ bash gradlew :app:testDebugUnitTest
 bash gradlew -PsplitAbis :app:assembleRelease
 ```
 
-The native session and uplink workers share one Android TLS connection. The
-service owns the original TUN descriptor until both workers have exited. Each
-worker owns a separate duplicate. Keep the callback names in
-`app/proguard-rules.pro` in sync with the JNI signatures in
-`native/sstp-wire/src/android.rs` when changing the Android adapter.
+The service dispatches one blocking JNI call off the Android main thread.
+The Rust driver retries with an immutable snapshot and joins the native
+uplink before releasing the Android TUN descriptor. Each direction owns a
+duplicate and its own JNI buffer. Keep the methods of `NativePlatform` in
+`app/src/main/java/kittoku/osc/io/NativeClient.kt` in sync with
+`native/sstp-wire/src/android.rs`. The release rules preserve those methods.
+
+The settings allowlist and defaults are in `native/sstp-wire/src/profile.rs`.
+Android stores numeric fields as strings. Exported profiles keep the five
+typed maps used by earlier versions. Never commit a real exported profile.

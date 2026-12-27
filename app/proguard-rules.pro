@@ -25,15 +25,9 @@
     public <init>(android.content.Context, android.util.AttributeSet);
 }
 
-# Profile files and Android preferences use the enum names as keys.
--keep enum kittoku.osc.preference.OscPrefKey { *; }
 -keep class kittoku.osc.io.NativeClient { native <methods>; }
-# Rust invokes this platform adapter by JVM name and signature.
--keep class kittoku.osc.control.Controller {
-    public void connectSocket(java.lang.String,int);
-    public byte[] startTls(java.lang.String,int);
-    public int readNetwork(byte[],int);
-    public void writeNetwork(byte[],int);
-    public int openTunnel(byte[]);
-    public boolean isStopping();
+# JNI uses the callback interface and the concrete adapter's JVM method names.
+-keep interface kittoku.osc.io.NativePlatform { *; }
+-keepclassmembers class * implements kittoku.osc.io.NativePlatform {
+    public <methods>;
 }

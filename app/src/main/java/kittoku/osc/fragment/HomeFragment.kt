@@ -50,7 +50,7 @@ class HomeFragment : PreferenceFragmentCompat() {
     }
 
     private fun attachConnectorListener() {
-        findPreference<HomeConnectorPreference>(OscPrefKey.HOME_CONNECTOR.name)!!.also {
+        findPreference<HomeConnectorPreference>(OscPrefKey.HOME_CONNECTOR)!!.also {
             it.onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newState ->
                 if (newState == true) {
                     checkPreferences(preferenceManager.sharedPreferences!!)?.also { message ->

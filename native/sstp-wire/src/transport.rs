@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 pub trait Transport: Output {
     fn connect(&mut self, host: &str, port: i32) -> Result<()>;
-    fn start_tls(&mut self, host: &str, port: i32) -> Result<Vec<u8>>;
+    fn start_tls(&mut self, cfg: &Profile) -> Result<Vec<u8>>;
     fn read_network(&mut self, buffer: &mut [u8]) -> Result<i32>;
 }
 
@@ -111,7 +111,7 @@ pub fn run(cfg: &Profile, io: &mut impl Transport) -> Result<()> {
     } else {
         io.connect(host, port)?;
     }
-    let cert = io.start_tls(host, port)?;
+    let cert = io.start_tls(cfg)?;
     let id = guid()?;
     let request = format!("SSTP_DUPLEX_POST /sra_{{BA195980-CD49-458b-9E23-C84EE0ADCD75}}/ HTTP/1.1\r\nContent-Length: 18446744073709551615\r\nHost: {authority}\r\nSSTPCORRELATIONID: {{{id}}}\r\n\r\n");
     io.send(request.as_bytes())?;

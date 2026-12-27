@@ -29,7 +29,7 @@ import kittoku.osc.BuildConfig
 import kittoku.osc.R
 import kittoku.osc.databinding.ActivityMainBinding
 import kittoku.osc.extension.firstEditText
-import kittoku.osc.extension.sum
+import kittoku.osc.io.NativeClient
 import kittoku.osc.fragment.HomeFragment
 import kittoku.osc.fragment.SettingFragment
 import kittoku.osc.preference.OscPrefKey
@@ -37,10 +37,11 @@ import kittoku.osc.preference.PROFILE_KEY_HEADER
 import kittoku.osc.preference.accessor.getStringPrefValue
 import kittoku.osc.preference.custom.OscPreference
 import kittoku.osc.preference.deserializeProfile
+import kittoku.osc.preference.exportProfile
 import kittoku.osc.preference.importProfile
 import kittoku.osc.preference.serializeProfile
 import kittoku.osc.service.SstpTileService
-import java.io.BufferedOutputStream
+import java.io.IOException
 
 
 class MainActivity : AppCompatActivity() {
@@ -60,31 +61,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.also {
-            val profile = contentResolver.openInputStream(it)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                deserializeProfile(reader.readText())
-            }
-
-            if (profile == null) {
-                Toast.makeText(this, "IMPORT FAILED", Toast.LENGTH_SHORT).show()
-            } else {
-                importProfile(profile,prefs)
-                updatePreferenceView()
-                Toast.makeText(this, "PROFILE IMPORTED", Toast.LENGTH_SHORT).show()
-            }
+        if (uri == null) return@registerForActivityResult
+        val profile = try {
+            contentResolver.openInputStream(uri)?.use { deserializeProfile(it.readBytes()) }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        if (profile == null) {
+            Toast.makeText(this, "IMPORT FAILED", Toast.LENGTH_SHORT).show()
+        } else {
+            importProfile(profile, prefs)
+            updatePreferenceView()
+            Toast.makeText(this, "PROFILE IMPORTED", Toast.LENGTH_SHORT).show()
         }
     }
 
     private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri?.also {
-            contentResolver.openOutputStream(it)?.also { stream ->
-                BufferedOutputStream(stream).use {
-                    it.write(serializeProfile(prefs).toByteArray(Charsets.UTF_8))
-                }
-            }
-
-            Toast.makeText(this, "PROFILE EXPORTED", Toast.LENGTH_SHORT).show()
+        if (uri == null) return@registerForActivityResult
+        val bytes = exportProfile(prefs)
+        val saved = try {
+            contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } finally {
+            bytes.fill(0)
         }
+        Toast.makeText(this, if (saved) "PROFILE EXPORTED" else "EXPORT FAILED", Toast.LENGTH_SHORT).show()
     }
 
     private fun updatePreferenceView() {
@@ -153,6 +159,11 @@ class MainActivity : AppCompatActivity() {
         MenuInflater(this).inflate(R.menu.home_menu, menu)
         menu?.findItem(R.id.add_vpn_tile)?.isVisible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
 
+        if (!NativeClient.available) {
+            listOf(R.id.save_profile, R.id.export_profile, R.id.reload_defaults).forEach {
+                menu?.findItem(it)?.isEnabled = false
+            }
+        }
         return true
     }
 
@@ -213,11 +224,11 @@ class MainActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this).also {
             it.setView(inflated)
-            it.setMessage(sum(
-                "Enter the profile's name.\n",
-                "If blank, the hostname will be used.\n",
+            it.setMessage(
+                "Enter the profile's name.\n" +
+                "If blank, the hostname will be used.\n" +
                 "If duplicated, the profile will be overwritten."
-            ))
+            )
 
             it.setPositiveButton("SAVE") { _, _ ->
                 prefs.edit().also { editor ->
