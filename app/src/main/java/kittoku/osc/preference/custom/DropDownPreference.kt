@@ -5,7 +5,6 @@ import android.util.AttributeSet
 import androidx.preference.DropDownPreference
 import kittoku.osc.preference.settingOptions
 import kittoku.osc.preference.accessor.getStringPrefValue
-import javax.net.ssl.SSLContext
 
 internal abstract class ModifiedDropDownPreference(context: Context, attrs: AttributeSet) : DropDownPreference(context, attrs), OscPreference {
     protected abstract val values: Array<String>
@@ -25,7 +24,7 @@ internal abstract class ModifiedDropDownPreference(context: Context, attrs: Attr
 }
 
 internal class SSLVersionPreference(context: Context, attrs: AttributeSet) : ModifiedDropDownPreference(context, attrs) {
-    override val values = arrayOf("DEFAULT") + SSLContext.getDefault().supportedSSLParameters.protocols
+    override val values = settingOptions("tlsVersions")
 }
 
 internal class RouteAppListTypePreference(context: Context, attrs: AttributeSet) : ModifiedDropDownPreference(context, attrs) {

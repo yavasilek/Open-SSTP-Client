@@ -12,7 +12,6 @@ import kittoku.osc.terminal.IPTerminal
 import org.json.JSONArray
 import org.json.JSONObject
 import kittoku.osc.service.SstpVpnService
-import javax.net.ssl.SSLSession
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.accessor.setStringPrefValue
 
@@ -20,7 +19,8 @@ import kittoku.osc.preference.accessor.setStringPrefValue
 internal class NetworkObserver(
     service: SstpVpnService,
     private val prefs: SharedPreferences,
-    private val session: SSLSession,
+    private val protocol: String,
+    private val suite: String,
     private val vpn: IPTerminal,
 ) {
     @Volatile private var closed = false
@@ -56,10 +56,10 @@ internal class NetworkObserver(
 
     @Synchronized
     private fun updateSummary(properties: LinkProperties) {
-        if (closed || !session.isValid) return
+        if (closed) return
         val link = JSONObject()
-            .put("protocol", session.protocol)
-            .put("suite", session.cipherSuite)
+            .put("protocol", protocol)
+            .put("suite", suite)
             .put("addresses", JSONArray(properties.linkAddresses.mapNotNull { it.address.hostAddress }))
             .put("dns", JSONArray(properties.dnsServers.mapNotNull { it.hostAddress }))
             .put("routes", JSONArray(properties.routes.map { it.toString() }))

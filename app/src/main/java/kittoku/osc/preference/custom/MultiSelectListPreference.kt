@@ -6,7 +6,6 @@ import androidx.preference.MultiSelectListPreference
 import androidx.preference.Preference
 import kittoku.osc.preference.settingOptions
 import kittoku.osc.preference.accessor.getSetPrefValue
-import javax.net.ssl.SSLContext
 
 internal abstract class ModifiedMultiSelectListPreference(context: Context, attrs: AttributeSet) : MultiSelectListPreference(context, attrs), OscPreference {
     protected abstract val entryValues: Array<String>
@@ -29,7 +28,7 @@ internal abstract class ModifiedMultiSelectListPreference(context: Context, attr
 }
 
 internal class SSLSuitesPreference(context: Context, attrs: AttributeSet) : ModifiedMultiSelectListPreference(context, attrs) {
-    override val entryValues = SSLContext.getDefault().supportedSSLParameters.cipherSuites as Array<String>
+    override val entryValues = settingOptions("tlsSuites")
 
     override val provider = SummaryProvider<Preference> {
         val currentValue = getSetPrefValue(key, it.sharedPreferences!!)

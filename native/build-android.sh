@@ -21,7 +21,10 @@ build_library() {
     local linker="CARGO_TARGET_$(printf %s "$target" | tr "[:lower:]-" "[:upper:]_")_LINKER"
     # Reject missing symbols at link time instead of on Android.
     local flags="-C link-arg=-lc -C link-arg=-Wl,-z,defs,-soname,libsstp_wire.so,-z,max-page-size=16384"
+    # ring compiles its C and assembly objects for each target using the NDK.
+    local cc_target=${target//-/_}
     env "$linker=$toolchain/$compiler" \
+        "CC_$cc_target=$toolchain/$compiler" "AR_$cc_target=$toolchain/llvm-ar" \
         "RUSTFLAGS=${RUSTFLAGS:-} $flags" \
         cargo build --locked --release \
         --manifest-path "$manifest" --target "$target" --target-dir "$target_dir"

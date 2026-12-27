@@ -2,7 +2,7 @@ use crate::{
     config::{Network, Profile},
     ppp::{pap_ack, Negotiation},
     session::{Output, Session},
-    transport::{self, Transport, Uplink},
+    transport::{self, Transport},
     wire::*,
     Result,
 };
@@ -48,15 +48,6 @@ impl Transport for Peer {
         Ok(next.len() as i32)
     }
 }
-impl Uplink for Peer {
-    fn read_tun(&mut self, buf: &mut [u8]) -> Result<i32> {
-        self.read_network(buf)
-    }
-    fn send_ip(&mut self, frame: &[u8]) -> Result<()> {
-        self.send(frame)
-    }
-}
-
 fn profile() -> Profile {
     Profile::parse(br#"{"stringSetting":{"HOME_HOSTNAME":"vpn.example","HOME_USERNAME":"User","HOME_PASSWORD":"clientPass"}}"#).unwrap()
 }
@@ -286,11 +277,13 @@ fn negotiated_ipv6_and_custom_routes() {
 fn outgoing_frames_keep_their_ip_version() {
     let mut v6 = vec![0; 40];
     v6[0] = 0x60;
-    let mut peer = Peer::default();
-    peer.input.extend([ipv4(), v6]);
-    transport::pump(&mut peer, 1500, true, true).unwrap();
-    assert_eq!(&peer.sent[0][..8], &[16, 0, 0, 28, 255, 3, 0, 33]);
-    assert_eq!(&peer.sent[1][..8], &[16, 0, 0, 48, 255, 3, 0, 87]);
+    let mut v4 = [vec![0; 8], ipv4()].concat();
+    let mut v6 = [vec![0; 8], v6].concat();
+    assert!(!transport::wrap_ip(&mut v6, true, false).unwrap());
+    assert!(transport::wrap_ip(&mut v4, true, true).unwrap());
+    assert!(transport::wrap_ip(&mut v6, true, true).unwrap());
+    assert_eq!(&v4[..8], &[16, 0, 0, 28, 255, 3, 0, 33]);
+    assert_eq!(&v6[..8], &[16, 0, 0, 48, 255, 3, 0, 87]);
 }
 
 #[test]

@@ -29,9 +29,15 @@ bash gradlew -PsplitAbis :app:assembleRelease
 ```
 
 The service dispatches one blocking JNI call off the Android main thread.
-The Rust driver retries with an immutable snapshot and joins the native
-uplink before releasing the Android TUN descriptor. Each direction owns a
-duplicate and its own JNI buffer. Keep the methods of `NativePlatform` in
+The Rust driver retries with an immutable snapshot. One nonblocking poll loop
+drives TCP, rustls and a duplicate TUN descriptor. The service protects the
+TCP socket before connect and retains ownership of the original Android TUN fd.
+Android passes DER trust anchors via JNI. Rust verifies the chain, endpoint
+identity and handshake signatures. Custom SNI never changes the identity to verify.
+The build script uses the NDK compiler and archiver for ring on each ABI.
+The rcgen dependency generates ephemeral certificates for host tests only.
+
+Keep the methods of `NativePlatform` in
 `app/src/main/java/kittoku/osc/io/NativeClient.kt` in sync with
 `native/sstp-wire/src/android.rs`. The release rules preserve those methods.
 

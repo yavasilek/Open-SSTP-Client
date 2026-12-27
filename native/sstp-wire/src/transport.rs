@@ -139,33 +139,21 @@ pub fn run(cfg: &Profile, io: &mut impl Transport) -> Result<()> {
     }
 }
 
-pub trait Uplink {
-    fn read_tun(&mut self, buffer: &mut [u8]) -> Result<i32>;
-    fn send_ip(&mut self, packet: &[u8]) -> Result<()>;
-}
-
-pub fn pump(io: &mut impl Uplink, mtu: i32, ipv4: bool, ipv6: bool) -> Result<()> {
-    if !(68..=2000).contains(&mtu) {
-        return Err("IP: Invalid MTU");
-    }
-    let mut frame = [0; 2008];
-    loop {
-        let n = io.read_tun(&mut frame[8..8 + mtu as usize])?;
-        if n == STOP {
-            return Ok(());
-        }
-        if n <= 0 || n > mtu {
-            return Err("OUTGOING: Tunnel closed");
-        }
-        let protocol = match frame[8] >> 4 {
-            4 if ipv4 => IP,
-            6 if ipv6 => IPV6,
-            4 | 6 => continue,
-            _ => return Err("OUTGOING: ERR_UNKNOWN_TYPE"),
-        };
-        let end = n as usize + 8;
-        check_ip(protocol, &frame[8..end])?;
-        frame[..8].copy_from_slice(&prefix(protocol, n as usize)?);
-        io.send_ip(&frame[..end])?;
-    }
+// Encode one TUN datagram in place, leaving eight bytes for SSTP and PPP.
+// Ignore packets from a disabled family. The driver polls both fds fairly.
+pub fn wrap_ip(frame: &mut [u8], ipv4: bool, ipv6: bool) -> Result<bool> {
+    let ip = frame
+        .get(8..)
+        .filter(|data| !data.is_empty())
+        .ok_or("OUTGOING: Tunnel closed")?;
+    let protocol = match ip[0] >> 4 {
+        4 if ipv4 => IP,
+        6 if ipv6 => IPV6,
+        4 | 6 => return Ok(false),
+        _ => return Err("OUTGOING: ERR_UNKNOWN_TYPE"),
+    };
+    check_ip(protocol, ip)?;
+    let header = prefix(protocol, ip.len())?;
+    frame[..8].copy_from_slice(&header);
+    Ok(true)
 }

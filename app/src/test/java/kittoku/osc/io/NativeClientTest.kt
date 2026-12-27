@@ -13,18 +13,18 @@ class NativeClientTest {
         assertTrue(imported.contains(""""SSL_PORT":"443""""))
         assertTrue(imported.contains(""""SSL_DO_VERIFY":true"""))
         assertTrue(imported.contains(""""ROUTE_DO_ADD_DEFAULT_ROUTE":true"""))
-        assertNull(NativeClient.validate("""{"HOME_HOSTNAME":"vpn.example"}""".toByteArray(), 23))
+        assertNull(NativeClient.validate("""{"HOME_HOSTNAME":"vpn.example"}""".toByteArray()))
     }
 
     @Test fun rejectsInvalidProfilesWithoutExposingCredentials() {
         assertNull(NativeClient.importProfile("""{"intSetting":{"SSL_PORT":"text"}}""".toByteArray()))
         val prefs = """{"HOME_HOSTNAME":"vpn.example","HOME_PASSWORD":"fixture","SSL_PORT":"65536"}"""
-        assertEquals("SSL: Invalid port", NativeClient.validate(prefs.toByteArray(), 34))
+        assertEquals("SSL: Invalid port", NativeClient.validate(prefs.toByteArray()))
     }
 
     @Test fun rejectsMalformedRouteBeforeStartingAndroidService() {
         val prefs = """{"HOME_HOSTNAME":"vpn.example","ROUTE_CUSTOM_ROUTES":"192.168.1.1/24","ROUTE_DO_ADD_CUSTOM_ROUTES":true}"""
-        assertEquals("ROUTE: Invalid network or prefix length", NativeClient.validate(prefs.toByteArray(), 34))
+        assertEquals("ROUTE: Invalid network or prefix length", NativeClient.validate(prefs.toByteArray()))
     }
 
     @Test fun exportsOnlyProfileKeysAndConvertsNumbers() {
@@ -37,24 +37,31 @@ class NativeClientTest {
         assertTrue(String(NativeClient.settings()).contains("advanced"))
     }
 
+    @Test fun offersOnlyNativeTlsOptions() {
+        val options = String(NativeClient.settings())
+        assertTrue(options.contains("TLSv1.3"))
+        assertTrue(options.contains("TLSv1.2"))
+        assertTrue(options.contains("TLS_AES_128_GCM_SHA256"))
+        assertFalse(options.contains("SSLv3"))
+        val old = """{"HOME_HOSTNAME":"vpn.example","SSL_VERSION":"TLSv1.1"}"""
+        assertTrue(NativeClient.validate(old.toByteArray())!!.contains("DEFAULT"))
+    }
+
     private class FailedConnection : NativePlatform {
         var cancelOnRetry = false
         var cancelled = false
-        var closed = 0
+        var protectedSockets = 0
         var ended = 0
         val messages = mutableListOf<String>()
-        override fun connectSocket(host: String, port: Int, timeout: Int, readTimeout: Int) {
-            assertEquals("vpn.example", host)
-            assertEquals(443, port)
+        override fun protectSocket(fd: Int): Boolean {
+            assertTrue(fd >= 0)
+            protectedSockets++
             throw ConnectException("private server information")
         }
-        override fun prepareTls(host: String, port: Int, directory: String) = error("no socket")
-        override fun startTls(plan: ByteArray) = error("no socket")
-        override fun readNetwork(buffer: ByteArray, size: Int) = error("no socket")
-        override fun writeNetwork(buffer: ByteArray, size: Int) = error("no socket")
-        override fun openTunnel(plan: ByteArray) = error("no socket")
+        override fun trustedCertificates(directory: String) = error("socket was not protected")
+        override fun onUntrustedCertificate(der: ByteArray) = error("no handshake")
+        override fun openTunnel(plan: ByteArray, protocol: String, suite: String) = error("no socket")
         override fun isStopping() = cancelled
-        override fun closeSocket() { closed++ }
         override fun endAttempt() { ended++ }
         override fun errorDetail(error: Throwable) = error.javaClass.simpleName
         override fun onNotice(message: String, retry: Boolean) {
@@ -63,20 +70,20 @@ class NativeClientTest {
         }
     }
 
-    private val retry = """{"HOME_HOSTNAME":"vpn.example","RECONNECTION_ENABLED":true,"RECONNECTION_INTERVAL":"1","RECONNECTION_COUNT":"1"}""".toByteArray()
+    private val retry = """{"HOME_HOSTNAME":"127.0.0.1","RECONNECTION_ENABLED":true,"RECONNECTION_INTERVAL":"1","RECONNECTION_COUNT":"1"}""".toByteArray()
 
-    @Test fun retriesAfterPlatformExceptionAndClosesEachSocket() {
+    @Test fun retriesAfterPlatformExceptionAndEndsEachAttempt() {
         val platform = FailedConnection()
-        assertNull(NativeClient.run(platform, retry, 34))
+        assertNull(NativeClient.run(platform, retry))
         assertEquals(2, platform.ended)
-        assertEquals(2, platform.closed)
+        assertEquals(2, platform.protectedSockets)
         assertEquals(listOf("SSL: ConnectException", "Reconnecting in 1 s (attempt 1 of 1)", "SSL: ConnectException"), platform.messages)
     }
 
     @Test fun cancellationDuringRetryDoesNotReopenSocket() {
         val platform = FailedConnection().apply { cancelOnRetry = true }
-        assertNull(NativeClient.run(platform, retry, 34))
-        assertEquals(1, platform.closed)
+        assertNull(NativeClient.run(platform, retry))
+        assertEquals(1, platform.protectedSockets)
         assertEquals(1, platform.ended)
     }
 }

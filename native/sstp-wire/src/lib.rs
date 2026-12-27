@@ -1,4 +1,5 @@
 mod android;
+mod channel;
 mod config;
 mod crypto;
 mod driver;
@@ -9,6 +10,8 @@ mod status;
 #[cfg(test)]
 mod tests;
 mod tls;
+#[cfg(test)]
+mod tls_tests;
 mod transport;
 mod tunnel;
 mod wire;

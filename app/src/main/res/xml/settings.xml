@@ -5,13 +5,13 @@
         android:title="@string/advanced_settings"
         android:defaultValue="false" />
 
-    <PreferenceCategory android:title="SSL Layer">
+    <PreferenceCategory android:title="TLS">
         <kittoku.osc.preference.custom.IntPreference
             android:key="SSL_PORT"
             android:title="Port Number" />
         <kittoku.osc.preference.custom.SSLVersionPreference
             android:key="SSL_VERSION"
-            android:title="SSL Version" />
+            android:title="TLS Version" />
         <kittoku.osc.preference.custom.ModifiedCheckBoxPreference
             android:key="SSL_DO_VERIFY"
             android:title="Verify Hostname" />

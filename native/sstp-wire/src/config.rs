@@ -94,15 +94,7 @@ impl Profile {
         {
             return Err("PROXY: Invalid host or port");
         }
-        if self.flag("SSL_DO_USE_CUSTOM_SNI") && !check_host(self.string("SSL_CUSTOM_SNI")) {
-            return Err("SSL: Invalid SNI hostname");
-        }
-        self.cert_directory()?;
-        if self.flag("SSL_DO_SELECT_SUITES")
-            && self.set_setting.get("SSL_SUITES").is_none_or(Vec::is_empty)
-        {
-            return Err("SSL: Select at least one cipher suite");
-        }
+        self.validate_tls()?;
         if !self.flag("PPP_IPv4_ENABLED") && !self.flag("PPP_IPv6_ENABLED") {
             return Err("PPP: Enable IPv4 or IPv6");
         }

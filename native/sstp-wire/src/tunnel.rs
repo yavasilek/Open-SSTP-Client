@@ -1,5 +1,5 @@
-//! The Android adapter keeps its ParcelFileDescriptor open until both workers
-//! exit. Duplicate it for each direction so Rust owns only its own descriptors.
+//! Android owns the ParcelFileDescriptor. The native poll loop owns a single
+//! duplicate for reading and writing, dropped before the Android interface.
 use crate::Result;
 use std::{
     fs::File,
@@ -39,12 +39,13 @@ impl Tunnel {
         Ok(true)
     }
 
-    pub fn read(&mut self, bytes: &mut [u8]) -> Result<Option<i32>> {
-        if !self.ready(libc::POLLIN)? {
-            return Ok(None);
-        }
+    pub fn fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+
+    pub fn read_ready(&mut self, bytes: &mut [u8]) -> Result<Option<usize>> {
         match self.0.read(bytes) {
-            Ok(n) => Ok(Some(n as i32)),
+            Ok(n) => Ok(Some(n)),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
                 Ok(None)
             }
@@ -80,9 +81,9 @@ mod tests {
         let (a, b) = UnixDatagram::pair().unwrap();
         let mut tun = Tunnel::duplicate(a.as_raw_fd()).unwrap();
         let mut buf = [0; 16];
-        assert_eq!(tun.read(&mut buf).unwrap(), None);
+        assert!(!tun.ready(libc::POLLIN).unwrap());
         b.send(b"from-android").unwrap();
-        assert_eq!(tun.read(&mut buf).unwrap(), Some(12));
+        assert_eq!(tun.read_ready(&mut buf).unwrap(), Some(12));
         assert_eq!(&buf[..12], b"from-android");
         tun.write(b"to-android").unwrap();
         assert_eq!(b.recv(&mut buf).unwrap(), 10);

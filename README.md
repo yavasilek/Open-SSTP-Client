@@ -2,10 +2,10 @@
 
 ## Тестовая ветка rust-android
 
-[Универсальный APK 1.10.4-rc3](https://github.com/yavasilek/Open-SSTP-Client/raw/refs/heads/rust-android/downloads/Open-SSTP-1.10.4-rc3.apk) · [APK для ARM64](https://github.com/yavasilek/Open-SSTP-Client/raw/refs/heads/rust-android/downloads/Open-SSTP-1.10.4-rc3-arm64.apk) · [Сборка из исходников](CONTRIBUTING.md#building-the-android-app)
+[Универсальный APK 1.10.4-rc4](https://github.com/yavasilek/Open-SSTP-Client/raw/refs/heads/rust-android/downloads/Open-SSTP-1.10.4-rc4.apk) · [APK для ARM64](https://github.com/yavasilek/Open-SSTP-Client/raw/refs/heads/rust-android/downloads/Open-SSTP-1.10.4-rc4-arm64.apk) · [Сборка из исходников](CONTRIBUTING.md#building-the-android-app)
 
 Для Android 6 и новее. Выберите один APK. Если не знаете архитектуру телефона, используйте универсальный.
-Обе сборки подписаны тем же тестовым ключом, что и Rust Preview, RC1 и RC2. Установите обновление поверх предыдущей версии.
+Обе сборки подписаны тем же тестовым ключом, что и Rust Preview, RC1, RC2 и RC3. Установите обновление поверх предыдущей версии.
 Сборки Google Play могут иметь другую подпись. Сохраните резервную копию профиля перед удалением приложения.
 В экспортированном JSON есть пароль.
 
@@ -16,22 +16,22 @@
 3. Включите VPN на вкладке **HOME** и подтвердите запрос Android. При ошибке проверьте **Current Status**.
 4. Для управления из шторки выберите **⋮ → Add VPN tile**. На Android 7–12 добавьте плитку вручную через редактор быстрых настроек.
 
-### Что изменилось в RC3
+### TLS в RC4
 
-- Rust управляет повторными подключениями и потоком отправки пакетов из TUN. Отключение во время ожидания отменяет следующую попытку. После установления туннеля счётчик попыток сбрасывается.
-- Rust читает и формирует профили, подставляет значения по умолчанию, выбирает параметры TLS из доступных на телефоне и формирует текст **Current Status**. Служебные флаги и другие сохранённые профили в экспорт не попадают.
-- Все попытки одного подключения используют одни и те же параметры. Чтобы применить изменения во время работы VPN, отключитесь и включите его заново.
-- В настройках Android сохранились обычный и расширенный режимы. Для профиля из RC2 повторный импорт не нужен.
+TLS 1.2 и 1.3 реализованы на Rust с библиотекой rustls. Для обычного подключения к Keenetic оставьте **TLS Version → DEFAULT**, **Verify Hostname** включённым, а **Enable Only Selected Cipher Suites** выключенным. В поле **Hostname** укажите доменное имя из сертификата сервера. Если используете IP-адрес, он должен быть указан в сертификате как IP-адрес.
+
+- Существующий профиль сохраняется. При явном выборе TLS 1.0, 1.1 или несовместимых шифров откройте расширенные настройки и верните значения выше. RC4 сообщает об ошибке при несовместимом выборе.
+- По умолчанию используются системные и пользовательские доверенные сертификаты Android. **Specify Trusted Certificates** заменяет этот набор сертификатами из указанной папки. Для частного центра сертификации выберите проверенный сертификат этого центра. Сервер должен отдавать промежуточные сертификаты вместе с сертификатом сервера.
+- При пользовательском SNI имя в сертификате по-прежнему сверяется с **Hostname**. Изменения настроек применяются при следующем включении VPN.
+- Версия TLS и согласованный набор шифров отображаются в **Current Status**.
 
 ### Граница между Rust и Android
 
-[Ядро на Rust](native/sstp-wire/src) ведёт сеанс SSTP, обрабатывает HTTP CONNECT, LCP, PAP, MS-CHAPv2,
-EAP-MSCHAPv2, IPCP и IPv6CP, рассчитывает привязку к TLS-сертификату, формирует маршруты и передаёт пакеты через TUN.
-Нативная библиотека обязательна.
+[Ядро на Rust](native/sstp-wire/src) открывает TCP-соединение, обрабатывает HTTP CONNECT, выполняет рукопожатие TLS, проверяет цепочку сертификатов и имя сервера, шифрует и расшифровывает трафик. Сертификат текущего TLS-сеанса используется для привязки SSTP. Один цикл обрабатывает TCP и TUN без передачи пакетов через Kotlin.
 
-На Kotlin остались экраны и компоненты Android, разрешения, жизненный цикл VpnService, создание интерфейса VPN,
-системные уведомления, плитка, доступ к файлам и SharedPreferences, системный сокет и TLS с проверкой сертификата Android.
-Приложение передаёт трафик роутеру. Политику выхода в интернет выбирает Keenetic.
+В Rust также работают SSTP, LCP, PAP, MS-CHAPv2, EAP-MSCHAPv2, IPCP, IPv6CP, маршруты, переподключение и обработка профилей. Нативная библиотека обязательна.
+
+Kotlin обеспечивает доступ к доверенным сертификатам и папкам Android, защиту сокета через VpnService.protect(), создание интерфейса VPN, жизненный цикл службы, экраны, разрешения, настройки Android, уведомления и плитку.
 
 ## Upstream documentation
 
@@ -58,11 +58,10 @@ profile from the upper-right option menu.
 ## Setting tab
 Some settings to be noted are written below:
 
-### Specify Trusted Certificates (SSL Layer)
-If you choose a certain directory, the client uses ONLY certificates in the directory, but the default 
-certificate store. I made this option for debugging.  
-  
-This preference is displayed as `Add Trusted Certificates` in v1.7.0 or older.
+### Specify Trusted Certificates (TLS)
+When enabled, the selected directory supplies the entire trust store for this connection.
+Verify the origin of certificates before adding them. The server should supply the leaf and
+intermediate certificates. Keep hostname verification enabled.
 
 ### PPP Network Protocol
 You can choose what network protocol PPP layer tries enabling. Remember, IPv6 option just gives the device 
@@ -83,25 +82,13 @@ So when you use this option, enabling `Add Default Route` option is recommended.
 * `Host` preference can also contain IP address, but cannot include a port number. You can configure it in
 the setting tab.
 
-* Your device needs to install a self-signed certificate and
- disable `Verify Hostname` option to access to a server using it
- 
-* A server must enable DHCP
- 
-* Only **PAP** and **MS-CHAPv2** authentication protocols can be enabled. No EAP. 
- 
+* This branch supports PAP, MS-CHAPv2 and EAP-MSCHAPv2.
+* Only TLS 1.2 and TLS 1.3 suites supported by rustls are offered. Older profile
+  settings that explicitly select unsupported versions or suites require an update.
+
 ## Debugging
-It is almost impossible that I can debug a problem caused in any environments but my own. In a networking
-app, there are many possible reasons to cause the problem and I cannot identify the real one unless the 
-problem can be reproduced in my environment.
-
-So it is strongly encouraged that you should debug by yourself. With `Select Cipher Suites` option, this client tries 
-to use `TLS_RSA_WITH_AES_128_CBC_SHA` or `TLS_RSA_WITH_AES_256_CBC_SHA` as a cipher suite so that you 
-can decrypt and investigate packets with software like WireShark. I think there can be a similar app for 
-Android. Don't forget the great software, Android Studio and its emulator (v^ー°)
-
-I don't have Windows Server OS. So I don't officially support accessing to it, but there is a
- successful case. See [this issue](https://github.com/kittoku/Open-SSTP-Client/issues/8#issuecomment-590241322).
+Check **Current Status** for connection errors or negotiated TLS parameters.
+Remove credentials and identifying details before sharing any diagnostic information.
 
 ## License
 Licensed under MIT. Be sure you use this software at your own risk. 

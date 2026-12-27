@@ -13,8 +13,8 @@ android {
         applicationId "kittoku.osc"
         minSdk 23
         targetSdk 36
-        versionCode 53
-        versionName "1.10.4-rc3"
+        versionCode 54
+        versionName "1.10.4-rc4"
 
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }

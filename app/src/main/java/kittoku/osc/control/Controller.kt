@@ -1,6 +1,5 @@
 package kittoku.osc.control
 
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.preference.PreferenceManager
@@ -13,7 +12,7 @@ import kittoku.osc.service.NOTIFICATION_RECONNECT_ID
 import kittoku.osc.service.SstpVpnService
 import kittoku.osc.terminal.IPTerminal
 import kittoku.osc.terminal.PlatformFailure
-import kittoku.osc.terminal.SSLTerminal
+import kittoku.osc.terminal.AndroidCertificates
 import java.io.IOException
 import kotlin.concurrent.thread
 
@@ -21,7 +20,7 @@ import kotlin.concurrent.thread
 // owns the session and every reconnect, off the main looper.
 internal class Controller(private val service: SstpVpnService) : NativePlatform {
     private val prefs = PreferenceManager.getDefaultSharedPreferences(service)
-    @Volatile private var socket: SSLTerminal? = null
+    private val certificates = AndroidCertificates(service)
     @Volatile private var stopping = false
     @Volatile private var finished = false
     private var observer: NetworkObserver? = null
@@ -31,14 +30,13 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
         val snapshot = preferenceSnapshot(prefs)
         thread(name = "SSTP-service") {
             try {
-                NativeClient.run(this, snapshot, Build.VERSION.SDK_INT)?.let { onNotice(it, false) }
+                NativeClient.run(this, snapshot)?.let { onNotice(it, false) }
             } catch (e: Exception) {
                 onNotice("VPN: " + errorDetail(e), false)
             } catch (_: LinkageError) {
                 onNotice("VPN: Rust library unavailable", false)
             } finally {
                 snapshot.fill(0)
-                closeSocket()
                 endAttempt()
                 finished = true
                 service.close()
@@ -58,59 +56,44 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
         service.logWriter?.write(message)
     }
 
-    override fun connectSocket(host: String, port: Int, timeout: Int, readTimeout: Int) {
+    override fun protectSocket(fd: Int): Boolean {
         service.cancelNotification(NOTIFICATION_RECONNECT_ID)
-        val current = SSLTerminal(service)
-        socket = current
-        if (stopping) throw PlatformFailure("VPN: Stopped")
-        current.connect(host, port, timeout, readTimeout)
+        return !stopping && service.protect(fd)
     }
 
-    override fun prepareTls(host: String, port: Int, directory: String) =
-        checkNotNull(socket).prepareTls(host, port, directory)
+    override fun trustedCertificates(directory: String) = certificates.load(directory)
 
-    override fun startTls(plan: ByteArray) = checkNotNull(socket).startTls(plan)
-    override fun readNetwork(buffer: ByteArray, size: Int) = checkNotNull(socket).read(buffer, size)
-    override fun writeNetwork(buffer: ByteArray, size: Int) = checkNotNull(socket).write(buffer, size)
+    override fun onUntrustedCertificate(der: ByteArray) = certificates.offerDownload(der)
 
-    override fun openTunnel(plan: ByteArray): Int {
+    override fun openTunnel(plan: ByteArray, protocol: String, suite: String): Int {
         if (stopping) throw PlatformFailure("VPN: Stopped")
         val current = IPTerminal(service)
         vpn = current
         val fd = current.open(plan)
-        observer = NetworkObserver(service, prefs, checkNotNull(socket).session(), current)
+        observer = NetworkObserver(service, prefs, protocol, suite, current)
         service.cancelNotification(NOTIFICATION_ERROR_ID)
         return fd
     }
 
     override fun isStopping() = stopping
 
-    override fun closeSocket() {
-        try { socket?.close() } catch (_: IOException) { }
-    }
-
     override fun endAttempt() {
         observer?.close()
         observer = null
         try { vpn?.close() } catch (_: IOException) { }
         vpn = null
-        socket = null
     }
 
     fun disconnect() {
         stopping = true
-        // Give the native driver a read timeout to send Call Disconnect.
-        // Android must also be able to stop a blocked platform handshake.
+        // The Rust loop normally exits on its next poll. A stalled OS DNS
+        // resolver or document provider must not keep the service foregrounded.
         Handler(Looper.getMainLooper()).postDelayed({
-            if (!finished) {
-                closeSocket()
-                service.close()
-            }
+            if (!finished) service.close()
         }, 1500)
     }
 
     fun onServiceDestroyed() {
         stopping = true
-        closeSocket()
     }
 }

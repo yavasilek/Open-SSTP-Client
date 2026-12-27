@@ -163,18 +163,13 @@ impl Profile {
             self.int("SSL_PORT")
         )
     }
-
-    pub fn validate_android(&self, sdk: i32) -> Result<()> {
-        if sdk < 24 && self.flag("SSL_DO_USE_CUSTOM_SNI") {
-            return Err("Custom SNI needs Android 7 or higher");
-        }
-        self.validate()
-    }
 }
 
 pub fn settings() -> Value {
     json!({
         "defaults": Profile::default().preferences(),
+        "tlsVersions": crate::tls::VERSIONS,
+        "tlsSuites": crate::tls::suites(),
         "auth": [PAP, CHAP, EAP],
         "appLists": [ALLOWED, DISALLOWED],
         "advanced": [
