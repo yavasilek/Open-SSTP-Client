@@ -1,19 +1,21 @@
 # Open-SSTP-Client-Rust для Android
 
-**Open SSTP Client** — VPN-клиент для Android на основе [kittoku/Open-SSTP-Client](https://github.com/kittoku/Open-SSTP-Client) [версии 1.10.3](https://github.com/yavasilek/Open-SSTP-Client/tree/5f97511c3afff7dcf76b763882e0e29207ad1a36). Автор оригинала — [KOBAYASHI Ittoku](https://github.com/kittoku). Этот форк развивается независимо и сохраняет [лицензию MIT](LICENSE).
+**Open SSTP Client** — VPN-клиент для Android на основе [kittoku/Open-SSTP-Client](https://github.com/kittoku/Open-SSTP-Client) [версии 1.10.3](https://github.com/yavasilek/Open-SSTP-Client-Rust/tree/5f97511c3afff7dcf76b763882e0e29207ad1a36). Автор оригинала — [KOBAYASHI Ittoku](https://github.com/kittoku). Этот форк развивается независимо и сохраняет [лицензию MIT](LICENSE).
 
 В этом форке сетевое ядро, управление профилями и интерфейс переписаны на **Rust**. Можно подключиться к SSTP-серверу на домашнем роутере и направить через него весь IPv4-трафик или только трафик выбранных приложений. Включать и выключать VPN можно прямо из шторки Android.
 
 ## Скачать Open SSTP Client
 
-[Релиз 1.10.5](https://github.com/yavasilek/Open-SSTP-Client/releases/tag/v1.10.5) для Android 6 и новее. Выберите один APK.
+[Релиз 1.10.6](https://github.com/yavasilek/Open-SSTP-Client-Rust/releases/tag/v1.10.6) для Android 6 и новее. Выберите один APK.
 
 | Сборка | Для каких устройств |
 | --- | --- |
-| [ARM64 · 1,10 МБ](https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client/v1.10.5/downloads/Open-SSTP-1.10.5-arm64.apk) | Смартфоны с 64-разрядной версией Android на процессоре ARM |
-| [Универсальная · 3,49 МБ](https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client/v1.10.5/downloads/Open-SSTP-1.10.5.apk) | ARM и x86, включая 32-битные устройства. Подойдёт, если вы не знаете архитектуру телефона |
+| [ARM64 · 1,10 МБ](https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client-Rust/v1.10.6/downloads/Open-SSTP-1.10.6-arm64.apk) | Смартфоны с 64-разрядной версией Android на процессоре ARM |
+| [Универсальная · 3,49 МБ](https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client-Rust/v1.10.6/downloads/Open-SSTP-1.10.6.apk) | ARM и x86, включая 32-битные устройства. Подойдёт, если вы не знаете архитектуру телефона |
 
-[Контрольные суммы SHA-256](downloads/SHA256SUMS-1.10.5.txt) · [Сборка из исходников](CONTRIBUTING.md#building-the-android-app)
+[Контрольные суммы SHA-256](downloads/SHA256SUMS-1.10.6.txt) · [Сборка из исходников](CONTRIBUTING.md#building-the-android-app)
+
+**Если установлена 1.10.5**, откройте **Настройки → Проверить обновления**. Приложение найдёт новую версию по постоянному ID репозитория. После загрузки отключите VPN и нажмите **Установить обновление**. Повторно импортировать профиль не нужно.
 
 Для **перехода с 1.10.4** скачайте APK один раз вручную, отключите VPN и установите обновление поверх текущего приложения. Подпись осталась прежней, используется тот же тестовый ключ Android. Именованные профили сохранятся. Если текущее подключение отличается от сохранённых, оно появится отдельным профилем.
 
@@ -70,8 +72,8 @@ Android через `VpnService.protect()` исключает TCP-сокет кл
 
 ## Происхождение и лицензия
 
-- [Документация исходного клиента 1.10.3](https://github.com/yavasilek/Open-SSTP-Client/blob/5f97511c3afff7dcf76b763882e0e29207ad1a36/README.md)
+- [Документация исходного клиента 1.10.3](https://github.com/yavasilek/Open-SSTP-Client-Rust/blob/5f97511c3afff7dcf76b763882e0e29207ad1a36/README.md)
 - [Исходный репозиторий kittoku/Open-SSTP-Client](https://github.com/kittoku/Open-SSTP-Client) · [Участники проекта](CONTRIBUTORS.md)
-- [Версия на Rust от yavasilek](https://github.com/yavasilek/Open-SSTP-Client)
+- [Версия на Rust от yavasilek](https://github.com/yavasilek/Open-SSTP-Client-Rust)
 
 [MIT License](LICENSE) · Copyright (c) 2019 KOBAYASHI Ittoku

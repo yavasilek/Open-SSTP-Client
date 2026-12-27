@@ -83,12 +83,12 @@ mod tests {
     fn no_downgrades_drafts_or_prereleases() {
         for tag in ["v1.10.5", "v1.9.9"] {
             assert_eq!(
-                run(&release(tag, "yavasilek/Open-SSTP-Client"), true),
+                run(&release(tag, "yavasilek/Open-SSTP-Client-Rust"), true),
                 Some(json!({}))
             );
         }
         for flag in ["prerelease", "draft"] {
-            let mut r = release("v2.0.0", "yavasilek/Open-SSTP-Client");
+            let mut r = release("v2.0.0", "yavasilek/Open-SSTP-Client-Rust");
             r[flag] = Value::Bool(true);
             assert_eq!(run(&r, true), Some(json!({})));
         }
@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn malformed_release_links_are_rejected() {
         for tag in ["v9.0.0-rc1", "v9.0.0/../x", "v3.4", "v9.00.1", "v+3.0.0"] {
-            assert!(run(&release(tag, "yavasilek/Open-SSTP-Client"), true).is_none());
+            assert!(run(&release(tag, "yavasilek/Open-SSTP-Client-Rust"), true).is_none());
         }
         for path in [
             "other/repo",

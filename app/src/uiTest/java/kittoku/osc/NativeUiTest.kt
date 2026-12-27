@@ -211,10 +211,22 @@ class NativeUiTest {
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, shadowOf(activity).nextStartedActivityForResult.intent.action)
     }
 
-    @Test fun updateRejectsMismatchedSignersPackageVersionAndChecksum() {
-        val release = """{"tag_name":"v1.10.5","draft":false,"prerelease":false,"html_url":"https://github.com/yavasilek/Open-SSTP-Client-Rust/releases/tag/v1.10.5"}"""
-        val plan = JSONObject(String(NativeClient.updatePlan(release.toByteArray(),"1.10.4",true)!!))
+    @Test fun projectAndDownloadsFollowTheRenamedRepository() {
+        click("settings")
+        click("project")
+        val link = shadowOf(activity).nextStartedActivity
+        val repo = "yavasilek/Open-SSTP-Client-Rust"
+        assertEquals(Intent.ACTION_VIEW, link.action)
+        assertEquals("https://github.com/$repo", link.dataString)
+        assertEquals("https://api.github.com/repositories/1487729565/releases/latest", ReleaseFiles.LATEST)
+        val release = """{"tag_name":"v1.10.5","draft":false,"prerelease":false,"html_url":"https://github.com/$repo/releases/tag/v1.10.5"}"""
+        val plan = JSONObject(String(NativeClient.updatePlan(release.toByteArray(), "1.10.4", true)!!))
+        assertEquals("https://raw.githubusercontent.com/$repo/v1.10.5/downloads/", plan.getString("base"))
         assertEquals("Open-SSTP-1.10.5-arm64.apk", plan.getString("name"))
+        assertEquals("SHA256SUMS-1.10.5.txt", plan.getString("sums"))
+    }
+
+    @Test fun updateRejectsMismatchedSignersPackageVersionAndChecksum() {
         val sha = "ab".repeat(32)
         val sums = "$sha  app.apk"
         assertEquals(sha, ReleaseFiles.checksum(sums,"app.apk"))

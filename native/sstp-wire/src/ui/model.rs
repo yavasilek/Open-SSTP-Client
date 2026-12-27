@@ -706,7 +706,7 @@ impl State {
             "tile" => Effect::Command("tile", String::new()),
             "project" => Effect::Command(
                 "url",
-                "https://github.com/yavasilek/Open-SSTP-Client".into(),
+                "https://github.com/yavasilek/Open-SSTP-Client-Rust".into(),
             ),
             "automatic" => Effect::Command("automatic", (!self.automatic).to_string()),
             "unattended" => Effect::Command("unattended", (!self.unattended).to_string()),

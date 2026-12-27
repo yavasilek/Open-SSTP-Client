@@ -30,7 +30,7 @@ internal object ReleaseFiles {
             request.readTimeout = 20000
             request.instanceFollowRedirects = false
             request.useCaches = false
-            request.setRequestProperty("User-Agent", "Open-SSTP-Client/" + BuildConfig.VERSION_NAME)
+            request.setRequestProperty("User-Agent", "Open-SSTP-Client-Rust/" + BuildConfig.VERSION_NAME)
             if (request.responseCode != 200 || request.contentLength > limit) throw IOException()
             request.inputStream.use { input ->
                 val buffer = ByteArray(16384)
