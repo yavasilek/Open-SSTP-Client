@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Open SSTP Client</string>
+    <string name="vpn_tile_already_added">Плитка VPN уже добавлена.</string>
+    <string name="vpn_tile_manual">Откройте шторку, нажмите «Изменить» и добавьте Open SSTP Client.</string>
+    <string name="imported">Профиль импортирован</string>
+    <string name="exported">Профиль экспортирован</string>
+    <string name="document_error">Не удалось открыть или сохранить файл</string>
+    <string name="invalid_profile">Некорректный профиль</string>
+    <string name="missing_library">Библиотека Rust не загрузилась. Установите универсальный APK.</string>
+    <string name="unavailable">Действие недоступно на устройстве</string>
+</resources>

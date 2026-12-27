@@ -7,7 +7,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const ALLOWED: &str = "Allowed Apps";
+pub const ALLOWED: &str = "Allowed Apps";
 pub const DISALLOWED: &str = "Disallowed Apps";
 
 fn entries<T>(items: impl IntoIterator<Item = (&'static str, T)>) -> BTreeMap<String, T> {
@@ -172,13 +172,7 @@ pub fn settings() -> Value {
         "tlsSuites": crate::tls::suites(),
         "auth": [PAP, CHAP, EAP],
         "appLists": [ALLOWED, DISALLOWED],
-        "advanced": [
-            "proxy_settings", "ppp_layer_settings", "ppp_network_settings", "log_settings",
-            "SSL_VERSION", "SSL_DO_VERIFY", "SSL_DO_SPECIFY_CERT", "SSL_CERT_DIR",
-            "SSL_DO_SELECT_SUITES", "SSL_SUITES", "SSL_DO_USE_CUSTOM_SNI", "SSL_CUSTOM_SNI",
-            "PPP_AUTH_TIMEOUT", "DNS_DO_USE_CUSTOM_SERVER", "DNS_CUSTOM_ADDRESS",
-            "RECONNECTION_COUNT", "RECONNECTION_INTERVAL"
-        ]
+        "advanced": crate::ui::advanced_keys()
     })
 }
 

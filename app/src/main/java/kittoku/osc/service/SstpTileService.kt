@@ -8,7 +8,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.annotation.RequiresApi
-import androidx.preference.PreferenceManager
+import kittoku.osc.preference.appPreferences
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.accessor.getBooleanPrefValue
 import kittoku.osc.preference.checkPreferences
@@ -17,7 +17,7 @@ import kittoku.osc.preference.checkPreferences
 @RequiresApi(Build.VERSION_CODES.N)
 internal class SstpTileService : TileService() {
     private val prefs by lazy {
-        PreferenceManager.getDefaultSharedPreferences(this)
+        appPreferences(this)
     }
 
     private val listener by lazy {

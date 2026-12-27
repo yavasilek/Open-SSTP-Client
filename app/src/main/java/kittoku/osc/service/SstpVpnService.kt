@@ -16,14 +16,13 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.documentfile.provider.DocumentFile
-import androidx.preference.PreferenceManager
+import kittoku.osc.preference.appPreferences
 import kittoku.osc.R
 import kittoku.osc.control.Controller
 import kittoku.osc.control.LogWriter
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.accessor.getBooleanPrefValue
 import kittoku.osc.preference.accessor.getURIPrefValue
-import kittoku.osc.preference.accessor.setBooleanPrefValue
 import kittoku.osc.preference.accessor.setStringPrefValue
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -45,14 +44,15 @@ internal const val NOTIFICATION_CERTIFICATE_ID = 4
 
 internal class SstpVpnService : VpnService() {
     private lateinit var prefs: SharedPreferences
-    private lateinit var listener: SharedPreferences.OnSharedPreferenceChangeListener
     private lateinit var notificationManager: NotificationManagerCompat
 
     internal var logWriter: LogWriter? = null
     private var controller: Controller? = null
 
     private fun setRootState(state: Boolean) {
-        setBooleanPrefValue(state, OscPrefKey.ROOT_STATE, prefs)
+        prefs.edit().putBoolean(OscPrefKey.ROOT_STATE, state)
+            .putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false).apply()
+        requestTileListening()
     }
 
     private fun requestTileListening() {
@@ -67,18 +67,7 @@ internal class SstpVpnService : VpnService() {
         super.onCreate()
         notificationManager = NotificationManagerCompat.from(this)
 
-        prefs = PreferenceManager.getDefaultSharedPreferences(this)
-
-        listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == OscPrefKey.ROOT_STATE) {
-                val newState = getBooleanPrefValue(OscPrefKey.ROOT_STATE, prefs)
-
-                setBooleanPrefValue(newState, OscPrefKey.HOME_CONNECTOR, prefs)
-                requestTileListening()
-            }
-        }
-
-        prefs.registerOnSharedPreferenceChangeListener(listener)
+        prefs = appPreferences(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -227,7 +216,6 @@ internal class SstpVpnService : VpnService() {
         logWriter = null
 
         setRootState(false)
-        prefs.unregisterOnSharedPreferenceChangeListener(listener)
         super.onDestroy()
     }
 }

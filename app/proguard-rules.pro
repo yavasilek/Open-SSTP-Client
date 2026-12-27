@@ -20,10 +20,8 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
-# AndroidX inflates these preferences by their fully qualified XML names.
--keep class kittoku.osc.preference.custom.** extends androidx.preference.Preference {
-    public <init>(android.content.Context, android.util.AttributeSet);
-}
+# Rust creates Android views via the activity and its JNI callbacks.
+-keep class kittoku.osc.activity.MainActivity { public <methods>; native <methods>; }
 
 -keep class kittoku.osc.io.NativeClient { native <methods>; }
 # JNI uses the callback interface and the concrete adapter's JVM method names.

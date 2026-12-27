@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
-    <kittoku.osc.preference.custom.RouteAppListTypePreference
-        android:key="ROUTE_APP_LIST_TYPE"
-        android:title="List Type" />
-    <kittoku.osc.preference.custom.SwitchPreference
-        android:key="ROUTE_DO_SHOW_BACKGROUND_APPS"
-        android:title="Show Background Apps" />
-</PreferenceScreen>

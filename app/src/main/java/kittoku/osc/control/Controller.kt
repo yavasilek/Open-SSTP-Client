@@ -2,7 +2,7 @@ package kittoku.osc.control
 
 import android.os.Handler
 import android.os.Looper
-import androidx.preference.PreferenceManager
+import kittoku.osc.preference.appPreferences
 import kittoku.osc.io.NativeClient
 import kittoku.osc.io.NativePlatform
 import kittoku.osc.preference.preferenceSnapshot
@@ -19,7 +19,7 @@ import kotlin.concurrent.thread
 // Android lifecycle and blocking platform calls. The same JNI invocation
 // owns the session and every reconnect, off the main looper.
 internal class Controller(private val service: SstpVpnService) : NativePlatform {
-    private val prefs = PreferenceManager.getDefaultSharedPreferences(service)
+    private val prefs = appPreferences(service)
     private val certificates = AndroidCertificates(service)
     @Volatile private var stopping = false
     @Volatile private var finished = false

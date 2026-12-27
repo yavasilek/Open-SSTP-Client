@@ -6,11 +6,9 @@ import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.documentfile.provider.DocumentFile
 import kittoku.osc.R
-import kittoku.osc.activity.BLANK_ACTIVITY_TYPE_SAVE_CERT
 import kittoku.osc.activity.BlankActivity
 import kittoku.osc.activity.EXTRA_KEY_CERT
 import kittoku.osc.activity.EXTRA_KEY_FILENAME
-import kittoku.osc.activity.EXTRA_KEY_TYPE
 import kittoku.osc.service.NOTIFICATION_CERTIFICATE_CHANNEL
 import kittoku.osc.service.NOTIFICATION_CERTIFICATE_ID
 import kittoku.osc.service.SstpVpnService
@@ -54,7 +52,6 @@ internal class AndroidCertificates(private val service: SstpVpnService) {
 
     fun offerDownload(der: ByteArray) {
         val save = Intent(service, BlankActivity::class.java)
-            .putExtra(EXTRA_KEY_TYPE, BLANK_ACTIVITY_TYPE_SAVE_CERT)
             .putExtra(EXTRA_KEY_CERT, der)
             .putExtra(EXTRA_KEY_FILENAME, "server.crt")
         val pending = PendingIntent.getActivity(

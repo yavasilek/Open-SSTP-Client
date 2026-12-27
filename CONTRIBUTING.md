@@ -44,3 +44,17 @@ Keep the methods of `NativePlatform` in
 The settings allowlist and defaults are in `native/sstp-wire/src/profile.rs`.
 Android stores numeric fields as strings. Exported profiles keep the five
 typed maps used by earlier versions. Never commit a real exported profile.
+
+### Android UI
+
+The Rust UI under `native/sstp-wire/src/ui` runs on the Android main looper.
+`fields.rs` describes the editors and dependencies. `model.rs` computes rows,
+navigation and effects from a snapshot. `views.rs` and `prompts.rs` construct
+Android widgets using JNI. Keep the callbacks in `MainActivity.kt` and the R8
+keep rules in sync. Do not retain the activity or local JNI references between
+events. Avoid sending the contents of unrelated saved profiles to the renderer.
+
+To run the Android widget tests with Robolectric, use
+`bash gradlew -PuiTests :app:testDebugUnitTest`. The first run downloads
+Android test artifacts. The tests exercise the host Rust library with Android
+views, selection dialogs, profile operations, menus and storage intents.

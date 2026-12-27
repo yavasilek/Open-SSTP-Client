@@ -52,6 +52,7 @@ internal class NetworkObserver(
         }
 
         manager.registerNetworkCallback(request, callback)
+        prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, true).apply()
     }
 
     @Synchronized
@@ -77,6 +78,7 @@ internal class NetworkObserver(
     @Synchronized
     internal fun close() {
         closed = true
+        prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false).apply()
         try {
             manager.unregisterNetworkCallback(callback)
         } catch (_: IllegalArgumentException) {} // already unregistered

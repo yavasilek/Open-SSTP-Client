@@ -1,9 +1,14 @@
 package kittoku.osc.preference
 
+import android.content.Context
 import android.content.SharedPreferences
 import kittoku.osc.io.NativeClient
 import org.json.JSONArray
 import org.json.JSONObject
+
+// Preserve the default preferences file used by AndroidX in earlier versions.
+internal fun appPreferences(context: Context): SharedPreferences =
+    context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
 
 private val settings by lazy {
     if (NativeClient.available) JSONObject(String(NativeClient.settings(), Charsets.UTF_8))
@@ -12,7 +17,6 @@ private val settings by lazy {
 internal val defaults by lazy { settings.optJSONObject("defaults") ?: JSONObject() }
 
 internal fun JSONArray.strings() = Array(length(), ::getString)
-internal fun settingOptions(key: String) = settings.optJSONArray(key)?.strings() ?: emptyArray()
 
 // Never send other saved profiles, temporary UI keys or service state to JNI.
 internal fun preferenceSnapshot(prefs: SharedPreferences): ByteArray =
@@ -26,8 +30,6 @@ internal fun exportProfile(prefs: SharedPreferences): ByteArray {
     return try { NativeClient.exportProfile(snapshot) } finally { snapshot.fill(0) }
 }
 
-internal fun serializeProfile(prefs: SharedPreferences) = exportProfile(prefs).consumeString()
-
 internal fun deserializeProfile(input: ByteArray): JSONObject? {
     val json = try {
         if (!NativeClient.available) return null
@@ -38,11 +40,11 @@ internal fun deserializeProfile(input: ByteArray): JSONObject? {
     return json?.let { JSONObject(it.consumeString()) }
 }
 
-internal fun importProfile(profile: JSONObject?, prefs: SharedPreferences) {
+internal fun applyValues(values: JSONObject, prefs: SharedPreferences) {
     val editor = prefs.edit()
-    val values = profile?.getJSONObject("values") ?: defaults
     values.keys().forEach { key ->
         when (val value = values.get(key)) {
+            JSONObject.NULL -> editor.remove(key)
             is Boolean -> editor.putBoolean(key, value)
             is String -> editor.putString(key, value)
             is JSONArray -> editor.putStringSet(key, value.strings().toSet())
