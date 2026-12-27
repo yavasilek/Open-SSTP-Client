@@ -91,7 +91,7 @@ fn clear(env: &mut JNIEnv, prefs: &JObject, state: &str) -> Result<()> {
     apply(
         env,
         prefs,
-        &json!({"UPDATE_STATUS":state,"UPDATE_VERSION":null,"UPDATE_FROM_BUILD":null,"UPDATE_SHA256":null}),
+        &json!({"UPDATE_STATUS":state,"UPDATE_VERSION":null,"UPDATE_FROM_BUILD":null,"UPDATE_SHA256":null,"UPDATE_DEFERRED":null}),
     )
 }
 
@@ -103,34 +103,54 @@ fn action<'j>(
     mut policy: Policy,
     arm64: bool,
 ) -> Result<String> {
+    let switching = crate::android_service::switching();
     let mut p = Prefs::read(env, prefs)?;
     policy.version = p.string("UPDATE_VERSION")?.unwrap_or_default();
     policy.from = p.number("UPDATE_FROM_BUILD", -1)? as i32;
     policy.last = p.number("UPDATE_LAST", 0)?;
     policy.enabled = p.flag("AUTO_UPDATE", true)?;
     policy.unattended = p.flag("AUTO_INSTALL", false)?;
-    policy.vpn = p.flag("ROOT_STATE", false)?;
+    policy.vpn = switching || p.flag("ROOT_STATE", false)?;
     let decision = policy.evaluate();
     let ready = decision["ready"].as_str().unwrap_or_default();
+    let deferred = matches!(name, "resume" | "schedule")
+        && decision["submit"] == true
+        && p.string("UPDATE_DEFERRED")?.as_deref() == Some(ready);
     let value = match name {
         "ready" => ready,
         "manual" if !policy.vpn => ready,
         "manual" => "",
         "submit" if decision["submit"] == true => ready,
         "submit" => "",
+        // The worker serializes download, delivery and offline retries. Keep
+        // the version pending until commit, including a reconnect during staging.
+        "deliver" if policy.automatic() && !ready.is_empty() => {
+            apply(env, prefs, &json!({"UPDATE_DEFERRED":ready}))?;
+            if policy.vpn {
+                ""
+            } else {
+                ready
+            }
+        }
+        "deliver" => "",
+        "submitted" => {
+            apply(env, prefs, &json!({"UPDATE_DEFERRED":null}))?;
+            ""
+        }
+        "resume" if !deferred => "",
         "schedule" => {
             let stale = !policy.version.is_empty() && ready.is_empty();
             if stale {
                 clear(env, prefs, "")?;
             }
             return Ok(
-                json!({"cancel":stale,"period":decision["period"],"due":decision["due"]})
+                json!({"cancel":stale,"period":decision["period"],"due":decision["due"],"resume":deferred})
                     .to_string(),
             );
         }
         "enable" | "disable" => {
             let patch = if name == "disable" {
-                json!({"AUTO_UPDATE":false,"AUTO_INSTALL":false})
+                json!({"AUTO_UPDATE":false,"AUTO_INSTALL":false,"UPDATE_DEFERRED":null})
             } else {
                 json!({"AUTO_UPDATE":true})
             };
@@ -139,7 +159,11 @@ fn action<'j>(
         }
         "unattended" | "confirm" => {
             let on = name == "unattended" && policy.enabled && policy.sdk >= 31;
-            apply(env, prefs, &json!({"AUTO_INSTALL":on}))?;
+            apply(
+                env,
+                prefs,
+                &json!({"AUTO_INSTALL":on,"UPDATE_DEFERRED":null}),
+            )?;
             if on && !ready.is_empty() {
                 "check"
             } else {
@@ -161,7 +185,7 @@ fn action<'j>(
             apply(env, prefs, &json!({"UPDATE_STATUS":"failed"}))?;
             "failed"
         }
-        "check" | "background" | "verify" => {
+        "check" | "background" | "verify" | "resume" => {
             let automatic = name == "background";
             if automatic && !policy.enabled {
                 apply(env, prefs, &json!({"UPDATE_STATUS":""}))?;
@@ -173,7 +197,7 @@ fn action<'j>(
                 arm64,
                 cached: ready.into(),
                 hash: p.string("UPDATE_SHA256")?.unwrap_or_default(),
-                verify_only: name == "verify",
+                verify_only: matches!(name, "verify" | "resume"),
             };
             let result = updater::run(
                 &mut Updates {
@@ -257,16 +281,28 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_stage(
         let Some(hash) = Prefs::read(&mut env, &prefs)?.string("UPDATE_SHA256")? else {
             return Ok(false);
         };
+        let bytes = env.new_byte_array(crate::android_io::CHUNK as i32)?;
         Ok(updater::stream_verified(
             std::path::Path::new(&path),
             &hash,
             |data| {
-                let Ok(bytes) = env.byte_array_from_slice(data) else {
-                    return false;
-                };
-                let bytes = env.auto_local(bytes);
-                env.call_method(&out, "write", "([B)V", &[Value::Object(&bytes)])
-                    .is_ok()
+                // JNI bytes are signed. i8 and u8 have identical layout and
+                // all bit patterns are valid. The view never outlives data.
+                let signed =
+                    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<i8>(), data.len()) };
+                env.set_byte_array_region(&bytes, 0, signed).is_ok()
+                    && env
+                        .call_method(
+                            &out,
+                            "write",
+                            "([BII)V",
+                            &[
+                                Value::Object(&bytes),
+                                Value::Int(0),
+                                Value::Int(data.len() as i32),
+                            ],
+                        )
+                        .is_ok()
             },
         ))
     })();

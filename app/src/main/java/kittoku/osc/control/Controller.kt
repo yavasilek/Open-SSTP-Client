@@ -5,7 +5,6 @@ import android.os.Looper
 import kittoku.osc.preference.appPreferences
 import kittoku.osc.io.NativeClient
 import kittoku.osc.io.NativePlatform
-import kittoku.osc.preference.preferenceSnapshot
 import kittoku.osc.service.NOTIFICATION_ERROR_ID
 import kittoku.osc.service.NOTIFICATION_RECONNECT_ID
 import kittoku.osc.service.SstpVpnService
@@ -28,16 +27,14 @@ internal class Controller(private val service: SstpVpnService) : NativePlatform 
     private var vpn: ParcelFileDescriptor? = null
 
     fun start() {
-        val snapshot = preferenceSnapshot(prefs)
         thread(name = "SSTP-service") {
             try {
-                NativeClient.run(this, snapshot)?.let { onNotice(it, false) }
+                NativeClient.run(this, prefs)?.let { onNotice(it, false) }
             } catch (e: Exception) {
                 onNotice("VPN: " + errorDetail(e), false)
             } catch (_: LinkageError) {
                 onNotice("VPN: Rust library unavailable", false)
             } finally {
-                snapshot.fill(0)
                 endAttempt()
                 finished = true
                 service.close()

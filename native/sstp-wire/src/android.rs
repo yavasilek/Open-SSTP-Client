@@ -10,11 +10,10 @@ use crate::{
     Result,
 };
 use jni::{
-    objects::{GlobalRef, JByteArray, JObject, JObjectArray, JString, JValue},
-    sys::{jbyteArray, jstring},
+    objects::{GlobalRef, JByteArray, JObject, JString, JValue},
+    sys::jstring,
     JNIEnv,
 };
-use serde::Serialize;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -121,30 +120,39 @@ impl SocketControl for Host<'_, '_> {
 }
 
 impl Host<'_, '_> {
-    fn anchors(&mut self, dir: &str) -> Result<Vec<Vec<u8>>> {
-        let dir = self.env.new_string(dir).map_err(|_| JNI_ERROR)?;
-        let certs = self
-            .env
-            .call_method(
-                &self.platform,
-                "trustedCertificates",
-                "(Ljava/lang/String;)[[B",
-                &[Value::Object(&dir)],
-            )
-            .and_then(|v| v.l())
-            .map_err(|_| JNI_ERROR)?;
-        let certs = JObjectArray::from(certs);
-        let len = self.env.get_array_length(&certs).map_err(|_| JNI_ERROR)?;
-        let mut roots = Vec::with_capacity(len as usize);
-        for i in 0..len {
-            let obj = self
-                .env
-                .get_object_array_element(&certs, i)
-                .map_err(|_| JNI_ERROR)?;
-            let bytes = self.env.auto_local(JByteArray::from(obj));
-            roots.push(self.env.convert_byte_array(&bytes).map_err(|_| JNI_ERROR)?);
-        }
-        Ok(roots)
+    fn anchors(&mut self, directory: &str) -> Result<rustls::RootCertStore> {
+        // Release the iterator, Android certificate objects and DER arrays
+        // before entering the long-lived packet loop.
+        self.env
+            .with_local_frame(8, |env| -> jni::errors::Result<Result<_>> {
+                let dir = env.new_string(directory)?;
+                let certs = env
+                    .call_method(
+                        &self.platform,
+                        "trustedCertificates",
+                        "(Ljava/lang/String;)Ljava/util/Iterator;",
+                        &[Value::Object(&dir)],
+                    )?
+                    .l()?;
+                let mut anchors = rustls::RootCertStore::empty();
+                while env.call_method(&certs, "hasNext", "()Z", &[])?.z()? {
+                    let next = env
+                        .call_method(&certs, "next", "()Ljava/lang/Object;", &[])?
+                        .l()?;
+                    let cert = env.auto_local(next);
+                    let raw = env.call_method(&cert, "getEncoded", "()[B", &[])?.l()?;
+                    let bytes = env.auto_local(JByteArray::from(raw));
+                    if let Err(e) = Tls::add_root(
+                        &mut anchors,
+                        env.convert_byte_array(&bytes)?,
+                        !directory.is_empty(),
+                    ) {
+                        return Ok(Err(e));
+                    }
+                }
+                Ok(Ok(anchors))
+            })
+            .map_err(|_| JNI_ERROR)?
     }
 }
 
@@ -217,7 +225,7 @@ impl Transport for Android<'_, '_> {
         self.stage = "CERT";
         let anchors = self.host.anchors(cfg.cert_directory()?)?;
         self.stage = "SSL";
-        let tls = Tls::new(cfg, anchors)?;
+        let tls = Tls::with_anchors(cfg, anchors)?;
         let rejected = tls.rejected.clone();
         let result = self
             .channel
@@ -274,94 +282,29 @@ fn report(env: &JNIEnv, result: Result<()>) -> jstring {
     }
 }
 
-pub(crate) fn json(env: &JNIEnv, value: impl Serialize) -> jbyteArray {
-    let Ok(bytes) = serde_json::to_vec(&value) else {
-        return std::ptr::null_mut();
-    };
-    env.byte_array_from_slice(&Zeroizing::new(bytes))
-        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+#[cfg(not(target_os = "android"))]
+#[path = "host.rs"]
+mod host;
+
+fn supervise(env: &mut JNIEnv, platform: JObject, cfg: Profile) -> Result<()> {
+    cfg.validate()?;
+    let platform = env.new_global_ref(platform).map_err(|_| JNI_ERROR)?;
+    driver::supervise(&cfg, &mut Host { env, platform })
 }
 
 #[no_mangle]
 pub extern "system" fn Java_kittoku_osc_io_NativeClient_run(
     mut env: JNIEnv,
-    _class: JObject,
+    _: JObject,
     platform: JObject,
-    data: JByteArray,
+    prefs: JObject,
 ) -> jstring {
-    let result = input(&env, data)
-        .and_then(|raw| Profile::from_preferences(&raw))
-        .and_then(|cfg| {
-            cfg.validate()?;
-            let platform = env.new_global_ref(platform).map_err(|_| JNI_ERROR)?;
-            driver::supervise(
-                &cfg,
-                &mut Host {
-                    env: &mut env,
-                    platform,
-                },
-            )
-        });
+    // Drop all temporary Map and String references before entering the long-lived loop.
+    let result = env
+        .with_local_frame(32, |env| crate::prefs::Prefs::read(env, &prefs)?.profile())
+        .map_err(|_| JNI_ERROR)
+        .and_then(|cfg| supervise(&mut env, platform, cfg));
     report(&env, result)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_validate(
-    env: JNIEnv,
-    _class: JObject,
-    data: JByteArray,
-) -> jstring {
-    let result = input(&env, data)
-        .and_then(|raw| Profile::from_preferences(&raw))
-        .and_then(|cfg| cfg.validate());
-    report(&env, result)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_settings(
-    env: JNIEnv,
-    _class: JObject,
-) -> jbyteArray {
-    json(&env, crate::profile::settings())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_exportProfile(
-    env: JNIEnv,
-    _class: JObject,
-    data: JByteArray,
-) -> jbyteArray {
-    input(&env, data)
-        .and_then(|raw| Profile::from_preferences(&raw))
-        .map_or(std::ptr::null_mut(), |cfg| json(&env, cfg))
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_importProfile(
-    env: JNIEnv,
-    _class: JObject,
-    data: JByteArray,
-) -> jbyteArray {
-    input(&env, data)
-        .and_then(|raw| Profile::parse(&raw))
-        .map_or(std::ptr::null_mut(), |cfg| {
-            json(
-                &env,
-                serde_json::json!({"values":cfg.preferences(),"summary":cfg.summary()}),
-            )
-        })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_status(
-    env: JNIEnv,
-    _class: JObject,
-    data: JByteArray,
-) -> jstring {
-    input(&env, data)
-        .and_then(|raw| crate::status::summary(&raw))
-        .and_then(|s| env.new_string(s).map_err(|_| JNI_ERROR))
-        .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
 #[no_mangle]
@@ -445,29 +388,7 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_tileState(
         if prepared == 0 {
             return Ok(0);
         }
-        Ok(i32::from(
-            crate::storage::normalized(&store.snapshot()?)
-                .and_then(|p| p.validate())
-                .is_ok(),
-        ))
+        Ok(i32::from(store.profile()?.validate().is_ok()))
     })();
     crate::prefs::checked(&mut env, result)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_updatePlan(
-    mut env: JNIEnv,
-    _class: JObject,
-    data: JByteArray,
-    installed: JString,
-    arm64: jni::sys::jboolean,
-) -> jbyteArray {
-    let Ok(version) = env.get_string(&installed) else {
-        return std::ptr::null_mut();
-    };
-    let Ok(raw) = input(&env, data) else {
-        return std::ptr::null_mut();
-    };
-    crate::update::plan(&raw, &String::from(version), arm64 != 0)
-        .map_or(std::ptr::null_mut(), |v| json(&env, v))
 }

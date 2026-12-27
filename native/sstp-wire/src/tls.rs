@@ -177,15 +177,27 @@ pub struct Tls {
 }
 
 impl Tls {
+    #[cfg(test)]
     pub fn new(cfg: &Profile, roots: Vec<Vec<u8>>) -> Result<Self> {
         let mut anchors = RootCertStore::empty();
-        let (added, ignored) =
-            anchors.add_parsable_certificates(roots.into_iter().map(CertificateDer::from));
-        if added == 0 {
-            return Err("CERT: No usable trusted certificates");
+        for der in roots {
+            Self::add_root(&mut anchors, der, cfg.flag("SSL_DO_SPECIFY_CERT"))?;
         }
-        if ignored > 0 && cfg.flag("SSL_DO_SPECIFY_CERT") {
+        Self::with_anchors(cfg, anchors)
+    }
+
+    // Ignore unsupported system anchors, but fail closed on a malformed
+    // explicitly selected certificate. DER can be dropped after each add.
+    pub fn add_root(anchors: &mut RootCertStore, der: Vec<u8>, custom: bool) -> Result<()> {
+        if anchors.add(CertificateDer::from(der)).is_err() && custom {
             return Err("CERT: ERR_PARSING_FAILED");
+        }
+        Ok(())
+    }
+
+    pub fn with_anchors(cfg: &Profile, anchors: RootCertStore) -> Result<Self> {
+        if anchors.is_empty() {
+            return Err("CERT: No usable trusted certificates");
         }
         let options = cfg.tls_options()?;
         let rejected = Arc::new(OnceLock::new());

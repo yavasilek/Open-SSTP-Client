@@ -352,6 +352,7 @@ impl<'a> Session<'a> {
             keys,
         )?)?;
         self.challenge = None;
+        self.cert = Vec::new(); // The channel binding has been sent.
         self.configure(if self.enabled(IP) { IPCP } else { IPV6CP }, now, out)
     }
 

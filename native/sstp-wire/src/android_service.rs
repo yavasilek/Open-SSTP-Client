@@ -9,6 +9,20 @@ use jni::{
 };
 use serde_json::{json, Value};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// Single-process guard. The service is briefly absent between two profiles.
+// Never persist this flag across process death.
+static SWITCHING: AtomicBool = AtomicBool::new(false);
+
+pub fn switching() -> bool {
+    SWITCHING.load(Ordering::Acquire)
+}
+
+pub fn set_switching(on: bool) {
+    SWITCHING.store(on, Ordering::Release);
+}
+
 fn transition(event: &str, active: bool, established: bool, detail: &str) -> Option<Value> {
     match event {
         "reconcile" if active || established => {
@@ -47,6 +61,10 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_service(
         };
         if let Some(patch) = patch {
             apply(&mut env, &prefs, &patch)?;
+        }
+        // Publish the active flag before ending the handover.
+        if event == "start" || event == "cancel_switch" {
+            set_switching(false);
         }
         match dir {
             Some(s) => Ok(env.new_string(s)?.into_raw()),

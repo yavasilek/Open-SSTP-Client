@@ -8,13 +8,13 @@ use std::collections::BTreeSet;
 
 fn state(prefs: Value) -> State {
     let mut state = State {
-        prefs,
+        profile: crate::storage::normalized(&prefs).unwrap().into(),
         route: "home".into(),
         sdk: 34,
         show_connection_details: true,
         ..State::default()
     };
-    state.init().unwrap();
+    state.init();
     state
 }
 
@@ -211,7 +211,7 @@ fn home_details_require_a_live_tunnel_and_never_hide_errors() {
 fn app_search_and_page_navigation_keep_hidden_selections() {
     let mut s = state(json!({"ROUTE_SELECTED_APPS":["hidden"]}));
     s.route = "apps:0:фото".into();
-    s.apps = Some(vec![
+    s.load_apps(vec![
         ("cam".into(), "Фото".into()),
         ("hidden".into(), "Other".into()),
     ]);
@@ -224,7 +224,7 @@ fn app_search_and_page_navigation_keep_hidden_selections() {
         json!(["hidden"])
     );
     assert!(matches!(s.event("back","",None),Effect::Draw(k) if k=="editor"));
-    s.apps = Some((0..35).map(|i| (format!("p{i}"), "app".into())).collect());
+    s.load_apps((0..35).map(|i| (format!("p{i}"), "app".into())).collect());
     let rows = s.cards("apps:0:").into_iter().flat_map(|c| c.1);
     assert_eq!(
         rows.filter(|r| matches!(r.control, Control::Check(_)))
@@ -302,17 +302,19 @@ fn grant_waits_for_old_tunnel_and_revalidates_selected_profile() {
 fn editor_retains_only_profile_fields_and_separates_preferences() {
     let mut s = state(json!({}));
     s.profiles = vec!["Profile 1".into(), "Profile 3".into()];
-    let draft = s.open("", &s.profile);
+    let draft = s.open("", Profile::default());
     assert_eq!(draft.name, "Profile 2");
     assert!(draft.dirty);
     s.restore(draft);
     s.route = "editor".into();
-    assert!(s.change(&json!({"show_advanced_settings": true})).is_none());
+    assert!(s
+        .change(&mut json!({"show_advanced_settings": true}))
+        .is_none());
     let next = s
-        .change(&json!({"SSL_CERT_DIR":"content://certs","HOME_PASSWORD":"x"}))
+        .change(&mut json!({"SSL_CERT_DIR":"content://certs","HOME_PASSWORD":"x"}))
         .unwrap();
     s.restore(next);
-    s.init().unwrap();
+    s.init();
     assert_eq!(s.profile.uri_setting["SSL_CERT_DIR"], "content://certs");
     assert_eq!(s.profile.string("HOME_PASSWORD"), "x");
 }

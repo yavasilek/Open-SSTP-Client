@@ -1,9 +1,9 @@
 use super::fields::{self, Field, Kind};
 use crate::{config::Profile, profile::DISALLOWED};
-use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Rc};
 
+pub type Apps = Rc<Vec<(String, String)>>;
 const PAGE_SIZE: usize = 28;
 pub use crate::storage::SAVED;
 pub const ADVANCED: &str = "show_advanced_settings";
@@ -11,8 +11,7 @@ const SHOW_DETAILS: &str = "show_connection_details";
 const LOOKUP_IP: &str = "lookup_public_ip";
 const SELECTED: &str = "ROUTE_SELECTED_APPS";
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
+#[derive(Clone, Default)]
 pub struct State {
     pub route: String,
     pub ru: bool,
@@ -32,15 +31,15 @@ pub struct State {
     pub name: String,
     pub dirty: bool,
     pub switching: bool,
+    pub pending: String,
+    pub editor: i64,
     pub automatic: bool,
     pub unattended: bool,
     pub update: String,
     pub ready: String,
-    pub apps: Option<Vec<(String, String)>>,
-    pub icons: Vec<i32>,
-    pub prefs: Value,
-    #[serde(skip)]
-    pub profile: Profile,
+    pub apps: Option<Apps>,
+    pub icons: [i32; 6],
+    pub profile: Rc<Profile>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -100,16 +99,17 @@ fn stored(key: &str, value: impl serde::Serialize) -> Effect {
     Effect::Store(json!({(key):value}))
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone)]
 pub struct Draft {
     pub original: String,
     pub name: String,
     pub dirty: bool,
-    pub prefs: Value,
+    pub profile: Rc<Profile>,
+    pub apps: Option<Apps>,
 }
 
 impl State {
-    pub fn open(&self, original: &str, profile: &Profile) -> Draft {
+    pub fn open(&self, original: &str, mut profile: Profile) -> Draft {
         let name = if original.is_empty() {
             crate::storage::free_name(
                 self.tr("Profile", "Профиль"),
@@ -118,29 +118,39 @@ impl State {
         } else {
             original.to_owned()
         };
+        profile.normalize();
         Draft {
             original: original.into(),
             name,
             dirty: original.is_empty(),
-            prefs: profile.preferences(),
+            profile: Rc::new(profile),
+            apps: None,
         }
     }
 
-    pub fn change(&self, patch: &Value) -> Option<Draft> {
+    pub fn change(&self, patch: &mut Value) -> Option<Draft> {
         if self.route != "editor" && !self.route.starts_with("apps:") {
             return None;
         }
-        let values = patch.as_object()?;
+        let values = patch.as_object_mut()?;
         if !values.keys().all(|key| fields::all().any(|f| f.key == key)) {
             return None;
         }
-        let mut prefs = self.profile.preferences();
-        prefs.as_object_mut()?.extend(values.clone());
+        let mut profile = (*self.profile).clone();
+        profile.patch(values);
+        let apps = if profile.flag("ROUTE_DO_SHOW_BACKGROUND_APPS")
+            == self.profile.flag("ROUTE_DO_SHOW_BACKGROUND_APPS")
+        {
+            self.apps.clone()
+        } else {
+            None
+        };
         Some(Draft {
             original: self.original.clone(),
             name: self.name.clone(),
             dirty: true,
-            prefs,
+            profile: profile.into(),
+            apps,
         })
     }
 
@@ -148,21 +158,20 @@ impl State {
         self.original = draft.original;
         self.name = draft.name;
         self.dirty = draft.dirty;
-        self.prefs = draft.prefs;
+        self.profile = draft.profile;
+        self.apps = draft.apps;
     }
 
-    pub fn init(&mut self) -> crate::Result<()> {
-        if !self.prefs.is_null() {
-            self.profile = crate::storage::normalized(&self.prefs)?;
-            self.prefs = Value::Null;
-        }
+    pub fn init(&mut self) {
         self.profiles.sort_by_cached_key(|name| name.to_lowercase());
-        if let Some(apps) = self.apps.as_mut() {
-            let mut seen = BTreeSet::new();
-            apps.retain(|(id, _)| seen.insert(id.clone()));
-            apps.sort_by_cached_key(|(_, label)| label.to_lowercase());
-        }
-        Ok(())
+        self.switching = !self.pending.is_empty();
+    }
+
+    pub fn load_apps(&mut self, mut apps: Vec<(String, String)>) {
+        let mut seen = BTreeSet::new();
+        apps.retain(|(id, _)| seen.insert(id.clone()));
+        apps.sort_by_cached_key(|(_, label)| label.to_lowercase());
+        self.apps = Some(Rc::new(apps));
     }
 
     pub fn tr(&self, en: &'static str, ru: &'static str) -> &'static str {
@@ -505,7 +514,8 @@ impl State {
     fn matches(&self, query: &str) -> Vec<&(String, String)> {
         let q = query.to_lowercase();
         self.apps
-            .iter()
+            .as_deref()
+            .into_iter()
             .flatten()
             .filter(|(id, label)| {
                 q.is_empty() || id.to_lowercase().contains(&q) || label.to_lowercase().contains(&q)
@@ -721,7 +731,7 @@ impl State {
         if let Err(e) = self.profile.validate() {
             return Effect::Message(e.into());
         }
-        let Ok(data) = serde_json::to_string(&self.profile) else {
+        let Ok(data) = serde_json::to_string(&*self.profile) else {
             return Effect::Message(tr("Save failed", "Ошибка сохранения").into());
         };
         let mut patch = json!({(format!("{SAVED}{name}")):data});

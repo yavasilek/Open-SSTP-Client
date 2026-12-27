@@ -42,7 +42,6 @@ import kittoku.osc.service.ACTION_VPN_DISCONNECT
 import kittoku.osc.service.SstpTileService
 import kittoku.osc.service.SstpVpnService
 import org.json.JSONArray
-import org.json.JSONObject
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -56,16 +55,13 @@ private const val LOGS = 14
 class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickListener,
     SharedPreferences.OnSharedPreferenceChangeListener {
     private val prefs by lazy { appPreferences(this) }
-    // Opaque native editor snapshot, retained on rotation but never saved in a Bundle.
-    private var draft: ByteArray? = null
-    private var nextProfile: String? = null
-    private var switching = false
-    private var permissionPending = false
+    // A non-persistent handle. Draft contents never enter an Android Bundle.
+    private var editor = 0L
+    private var pending = ""
     private val handler = Handler(Looper.getMainLooper())
     private var route = "home"
     private var scroll: ScrollView? = null
     private var initialY = 0
-    private var appList: JSONArray? = null
     private var backgroundApps: Boolean? = null
     private var appQuery = 0
     private var dialog: AlertDialog? = null
@@ -90,7 +86,11 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         }
     }
 
-    private external fun nativeUi(prefs: SharedPreferences, action: String, value: String, snapshot: ByteArray, editor: ByteArray?)
+    private val icons = intArrayOf(R.drawable.ui_shield, R.drawable.ui_home, R.drawable.ui_settings,
+        R.drawable.ui_profiles, R.drawable.ui_chevron, R.drawable.ui_back)
+    private external fun nativeUi(prefs: SharedPreferences, action: String, value: String, payload: Any?,
+        editor: Long, pending: String, route: String, ready: String, version: String, sdk: Int,
+        density: Float, ru: Boolean, dark: Boolean, icons: IntArray)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,11 +104,9 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         route = savedInstanceState?.getString("route") ?: "home"
         SstpVpnService.reconcile(prefs)
         NativeClient.migrate(prefs, getString(R.string.profile))
-        draft = lastNonConfigurationInstance as? ByteArray
-        if (draft == null && (route == "editor" || route.startsWith("apps:"))) route = "profiles"
-        nextProfile = savedInstanceState?.getString("next")
-        permissionPending = savedInstanceState?.getBoolean("permissionPending") == true
-        switching = savedInstanceState?.getBoolean("switching") == true
+        editor = lastNonConfigurationInstance as? Long ?: 0L
+        if (editor == 0L && (route == "editor" || route.startsWith("apps:"))) route = "profiles"
+        pending = savedInstanceState?.getString("pending").orEmpty()
         if (intent.action == Updates.OPEN && savedInstanceState == null) route = "settings"
         initialY = savedInstanceState?.getInt("scroll") ?: 0
         if (Build.VERSION.SDK_INT >= 33) {
@@ -125,19 +123,19 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         started = true
         prefs.registerOnSharedPreferenceChangeListener(this)
         Updates.schedule(this)
-        resumeSwitch()
+        if (pending.isNotEmpty()) event("resume")
         event("render")
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Updates.OPEN && draft == null) {
+        if (intent.action == Updates.OPEN && editor == 0L) {
             route = "settings"
             refresh()
         }
     }
 
-    override fun onRetainNonConfigurationInstance(): Any? = draft
+    override fun onRetainNonConfigurationInstance(): Any = editor
 
     override fun onStop() {
         started = false
@@ -149,7 +147,10 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     }
 
     override fun onDestroy() {
-        if (!isChangingConfigurations) draft?.fill(0)
+        if (!isChangingConfigurations) {
+            if (editor != 0L) NativeClient.closeEditor(editor)
+            if (pending.isNotEmpty()) NativeClient.service(prefs, "cancel_switch", "")
+        }
         dialog?.dismiss()
         handler.removeCallbacksAndMessages(null)
         appQuery++
@@ -159,9 +160,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putString("route", route)
-        out.putString("next", nextProfile)
-        out.putBoolean("permissionPending", permissionPending)
-        out.putBoolean("switching", switching)
+        out.putString("pending", pending)
         out.putInt("scroll", scroll?.scrollY ?: 0)
     }
 
@@ -169,7 +168,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     override fun onBackPressed() = event("back")
 
     override fun onSharedPreferenceChanged(prefs: SharedPreferences, key: String?) {
-        if (key == OscPrefKey.ROOT_STATE && switching) handler.post { resumeSwitch() }
+        if (key == OscPrefKey.ROOT_STATE && pending.isNotEmpty()) handler.post { if (started) event("resume") }
         refresh()
     }
 
@@ -180,21 +179,13 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         }
     }
 
-    private fun event(action: String, value: String = "", payload: ByteArray? = draft) {
-        val state = JSONObject()
-            .put("switching", switching || permissionPending)
-            .put("ready", Updates.ready(this))
-            .put("route", route)
-            .put("sdk", Build.VERSION.SDK_INT)
-            .put("version", BuildConfig.VERSION_NAME)
-            .put("density", resources.displayMetrics.density.toDouble())
-            .put("ru", Locale.getDefault().language == "ru")
-            .put("dark", resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
-            .put("icons", JSONArray(listOf(R.drawable.ui_shield, R.drawable.ui_home, R.drawable.ui_settings,
-                R.drawable.ui_profiles, R.drawable.ui_chevron, R.drawable.ui_back)))
-        if (route.startsWith("apps:")) state.put("apps", appList)
-        val bytes = state.toString().toByteArray()
-        try { nativeUi(prefs, action, value, bytes, payload) } finally { bytes.fill(0) }
+    private fun event(action: String, value: String = "", payload: Any? = null) {
+        nativeUi(prefs, action, value, payload, editor, pending, route,
+            if (route == "settings" || action == "settings") Updates.ready(this) else "",
+            BuildConfig.VERSION_NAME, Build.VERSION.SDK_INT, resources.displayMetrics.density,
+            Locale.getDefault().language == "ru",
+            resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
+            icons)
     }
 
     override fun onClick(view: View) = event(view.tag as String)
@@ -225,9 +216,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         box.show()
     }
 
-    fun editor(snapshot: ByteArray, open: Boolean) {
-        draft?.fill(0)
-        draft = snapshot
+    fun editor(id: Long, open: Boolean) {
+        editor = id
         if (open) {
             route = "editor"
             scroll = null
@@ -256,21 +246,22 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     private fun queryApps(background: Boolean) {
         if (backgroundApps == background) return
         backgroundApps = background
-        appList = null
         val request = ++appQuery
         val pm = applicationContext.packageManager
         thread(name = "InstalledApps") {
-            val entries = JSONArray()
+            val entries = ArrayList<String>()
             try {
                 getInstalledAppInfos(background, pm).forEach {
-                    entries.put(JSONArray(listOf(it.packageName, it.loadLabel(pm).toString())))
+                    val label = it.loadLabel(pm).toString()
+                    entries.add(it.packageName)
+                    entries.add(label)
                 }
             } catch (_: RuntimeException) {
                 // Package visibility can change while enumerating apps.
             }
             handler.post {
-                if (request == appQuery) {
-                    appList = entries
+                if (request == appQuery && editor != 0L) {
+                    event("apps_loaded", payload = entries)
                     if (route.startsWith("apps:")) refresh()
                 }
             }
@@ -280,30 +271,21 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     fun command(operation: String, arg: String) {
         try {
             when (operation) {
-                "connect" -> {
-                    nextProfile = arg
-                    val request = VpnService.prepare(this)
-                    if (request != null) {
-                        permissionPending = true
-                        startActivityForResult(request, VPN)
-                    } else connectSelected()
-                }
+                "pending" -> { pending = arg; refresh() }
+                "connect" -> VpnService.prepare(this)?.let { startActivityForResult(it, VPN) } ?: event("granted")
                 "disconnect" -> dispatchVpn(ACTION_VPN_DISCONNECT)
-                "start", "cancel_switch" -> {
-                    switching = false
-                    nextProfile = null
-                    refresh()
-                    if (operation == "cancel_switch") return toast(R.string.invalid_profile)
-                    dispatchVpn(ACTION_VPN_CONNECT)
-                }
+                "start" -> dispatchVpn(ACTION_VPN_CONNECT)
+                "cancel_switch" -> toast(R.string.invalid_profile)
                 "tile" -> requestVpnTile()
                 "refresh" -> refresh()
                 "tile_refresh" -> requestTileRefresh()
                 "url" -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(arg)))
                 "message" -> Toast.makeText(this, arg, Toast.LENGTH_LONG).show()
                 "close_editor" -> {
-                    draft?.fill(0)
-                    draft = null
+                    NativeClient.closeEditor(editor)
+                    editor = 0L
+                    appQuery++
+                    backgroundApps = null
                     route = "profiles"
                     scroll = null
                     refresh()
@@ -326,22 +308,21 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
                 )
             }
         } catch (_: ActivityNotFoundException) {
-            toast(R.string.unavailable)
+            commandFailed(operation)
         } catch (_: SecurityException) {
-            toast(R.string.unavailable)
+            commandFailed(operation)
+        } catch (_: IllegalStateException) {
+            commandFailed(operation)
         }
     }
 
-    private fun connectSelected() {
-        switching = true
-        event("granted")
-        refresh()
-        resumeSwitch()
-    }
-
-    // The previous service must fully release its TUN before a second start.
-    private fun resumeSwitch() {
-        if (started && switching) event("resume:" + nextProfile.orEmpty())
+    private fun commandFailed(operation: String) {
+        if (operation == "connect" || operation == "start" || operation == "disconnect") {
+            pending = ""
+            NativeClient.service(prefs, "cancel_switch", "")
+            refresh()
+        }
+        toast(R.string.unavailable)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -351,11 +332,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
             return
         }
         if (requestCode == VPN) {
-            permissionPending = false
-            if (resultCode == RESULT_OK) connectSelected() else {
-                nextProfile = null
-                event("denied")
-            }
+            event(if (resultCode == RESULT_OK) "granted" else "denied")
             return
         }
         if (resultCode != RESULT_OK) return
@@ -363,12 +340,11 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         try {
             when (requestCode) {
                 IMPORT -> {
-                    val bytes = contentResolver.openInputStream(uri)?.use { NativeClient.readProfile(it) }
-                        ?: return toast(R.string.invalid_profile)
-                    try { event("import_result", payload = bytes) } finally { bytes.fill(0) }
+                    contentResolver.openInputStream(uri)?.use { event("import_result", payload = it) }
+                        ?: toast(R.string.invalid_profile)
                 }
                 EXPORT -> {
-                    val bytes = draft?.let(NativeClient::exportDraft) ?: return toast(R.string.document_error)
+                    val bytes = NativeClient.exportDraft(editor) ?: return toast(R.string.document_error)
                     try {
                         checkNotNull(contentResolver.openOutputStream(uri)).use { it.write(bytes) }
                     } finally {

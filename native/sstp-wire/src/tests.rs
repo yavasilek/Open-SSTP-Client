@@ -84,8 +84,25 @@ fn connect_pap_ipcp_data_echo_disconnect() {
     stream.extend(ipv4());
     stream.extend(control(8));
     stream.extend(packet(LCP, 9, 92, &[0; 4]).unwrap());
-    peer.input.push_back(stream);
+    // Include a partial frame, an idle poll and then a full TLS read.
+    let split = stream.len() - 5;
+    peer.input.push_back(stream[..split].to_vec());
+    peer.input.push_back(vec![]);
+    let mut tail = stream[split..].to_vec();
+    for _ in 0..2048 {
+        tail.extend(control(8));
+    }
+    peer.input.push_back(tail[..transport::IO_SIZE].to_vec());
+    peer.input.push_back(tail[transport::IO_SIZE..].to_vec());
     transport::run(&profile(), &mut peer).unwrap();
+    assert_eq!(
+        peer.sent
+            .iter()
+            .filter(|p| p.as_slice() == control(9))
+            .count(),
+        2049
+    );
+    assert_eq!(peer.sent.last().unwrap(), &control(6));
     assert!(peer.tls);
     assert!(peer.sent[0].starts_with(b"SSTP_DUPLEX_POST /sra_"));
     assert_eq!(peer.sent[1], REQUEST);
@@ -97,11 +114,11 @@ fn connect_pap_ipcp_data_echo_disconnect() {
     assert_eq!(peer.sent[5][15], 2);
     assert_eq!(peer.packets, vec![ipv4()]);
     assert_eq!(
-        &peer.sent[peer.sent.len() - 3..],
+        &peer.sent[peer.sent.len() - 2051..peer.sent.len() - 2048],
         &[
             control(9).to_vec(),
             packet(LCP, 10, 92, &[0; 4]).unwrap(),
-            control(6).to_vec()
+            control(9).to_vec()
         ]
     );
     let plan = peer.plan.unwrap();

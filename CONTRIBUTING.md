@@ -29,13 +29,19 @@ bash gradlew -PsplitAbis :app:assembleRelease
 ```
 
 The service dispatches one blocking JNI call off the Android main thread.
-The Rust driver retries with an immutable snapshot. One nonblocking poll loop
+Rust reads one typed profile inside a short-lived JNI frame and reuses it for
+retries. The service holds no serialized copy of the credentials. The profile
+clears the VPN and proxy passwords on drop. One nonblocking poll loop
 drives TCP, rustls and a duplicate TUN descriptor. The service protects the
 TCP socket before connect and retains ownership of the original Android TUN fd.
-Android passes DER trust anchors via JNI. Rust verifies the chain, endpoint
+Rust consumes the Android certificate iterator one DER certificate at a time.
+The iterator and JNI local references are released before the TLS handshake.
+Rust verifies the chain, endpoint
 identity and handshake signatures. Custom SNI never changes the identity to verify.
 The build script uses the NDK compiler and archiver for ring on each ABI.
 The rcgen dependency generates ephemeral certificates for host tests only.
+Keep host test JNI exports in TestClient and out of the Android library.
+Android packed relocations require the current minimum API level of 23.
 
 Keep the methods of `NativePlatform`, `UpdatePlatform` and `ExitPlatform` in
 `app/src/main/java/kittoku/osc/io/NativeClient.kt` in sync with
@@ -66,7 +72,10 @@ The Rust UI under `native/sstp-wire/src/ui` runs on the Android main looper.
 navigation and effects from a snapshot. `views.rs` and `prompts.rs` construct
 Android widgets using JNI. Keep the callbacks in `MainActivity.kt` and the R8
 keep rules in sync. Do not retain the activity or local JNI references between
-events. Avoid sending the contents of unrelated saved profiles to the renderer.
+events. Android retains only an opaque draft ID across rotation. Keep the Rust
+draft and app list on the main looper and release them on editor close or final
+activity destruction. Never put the ID or credentials in a saved-state Bundle.
+Pass an open InputStream for import and package name/label pairs for app lists.
 
 To run the Android widget tests with Robolectric, use
 `bash gradlew -PuiTests :app:testDebugUnitTest`. The first run downloads
@@ -77,7 +86,18 @@ package verification and storage intents.
 ### Publishing updates
 
 Use a stable release tag of the form `vX.Y.Z` and increment Android's versionCode.
-Sign both APKs with the same certificate as the installed version. Never commit
+Before signing, recompress and align the two release APKs with Android build
+tools. This step uses Zopfli on the entries Gradle already compressed.
+
+```sh
+cd app/build/outputs/apk/release
+for abi in arm64-v8a universal; do
+  "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -z -P 16 4 \
+    "app-$abi-release-unsigned.apk" "aligned-$abi.apk"
+done
+```
+
+Sign both aligned APKs with the same certificate as the installed version. Never commit
 the signing key. Include the following files in the tagged commit so that clients
 can verify an update even when GitHub release attachments are unavailable.
 
@@ -94,7 +114,10 @@ digest, package ID, version code, version name and complete signer set before
 moving the download into the cache. Automatic installation also hashes
 the actual bytes sent into the PackageInstaller session. Abandon the session
 on write failure or a digest mismatch. The system installer enforces Android's
-installation policy.
+installation policy. During VPN use and profile handover, record the version
+that is waiting for automatic installation. Recheck it offline on the same
+worker after service teardown. Verify the permissions and VPN state again
+before session commit. Clear the pending version on commit or opt-out.
 
 When a stable release is published, the **Attach Android release assets**
 workflow checks both tagged APKs against the SHA-256 manifest and attaches

@@ -7,7 +7,7 @@ use std::{
 use zeroize::Zeroize;
 
 // These are the same five maps used in exported profiles since the Kotlin client.
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     #[serde(default)]

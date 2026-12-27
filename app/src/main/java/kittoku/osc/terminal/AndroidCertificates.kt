@@ -13,6 +13,7 @@ import kittoku.osc.service.NOTIFICATION_CERTIFICATE_CHANNEL
 import kittoku.osc.service.NOTIFICATION_CERTIFICATE_ID
 import kittoku.osc.service.SstpVpnService
 import java.security.KeyStore
+import java.security.cert.Certificate
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import javax.net.ssl.TrustManagerFactory
@@ -23,31 +24,29 @@ internal class PlatformFailure(val status: String) : Exception(status)
 // Supply DER trust anchors only. The app's Android network security config
 // includes system and user CAs. A selected SAF directory replaces both.
 internal class AndroidCertificates(private val service: SstpVpnService) {
-    fun load(directory: String): Array<ByteArray> {
+    fun load(directory: String): Iterator<Certificate> {
         if (directory.isEmpty()) {
             val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
             factory.init(null as KeyStore?)
             val manager = factory.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
                 ?: throw PlatformFailure("CERT: Cannot access Android trust store")
-            return manager.acceptedIssuers.map { it.encoded }.toTypedArray()
+            return manager.acceptedIssuers.iterator()
         }
 
         val error = "CERT: Select the trusted certificates folder again in Advanced settings."
         val folder = DocumentFile.fromTreeUri(service, Uri.parse(directory))
         if (folder == null || !folder.canRead()) throw PlatformFailure(error)
         val factory = CertificateFactory.getInstance("X.509")
-        val anchors = folder.listFiles().filter { it.isFile }.flatMap { file ->
+        return folder.listFiles().asSequence().filter { it.isFile }.flatMap { file ->
             val stream = service.contentResolver.openInputStream(file.uri) ?: throw PlatformFailure(error)
             try {
                 stream.buffered().use { input ->
-                    factory.generateCertificates(input).map { it.encoded }
+                    factory.generateCertificates(input)
                 }
             } catch (_: CertificateException) {
                 throw PlatformFailure("CERT: ERR_PARSING_FAILED")
             }
-        }
-        if (anchors.isEmpty()) throw PlatformFailure(error)
-        return anchors.toTypedArray()
+        }.iterator()
     }
 
     fun offerDownload(der: ByteArray) {

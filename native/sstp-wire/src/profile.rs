@@ -1,7 +1,9 @@
 //! The exported five-map format is independent of SharedPreferences, where
 //! numbers and URIs are strings. Both directions use the same allowlist.
+#[cfg(not(target_os = "android"))]
+use crate::config::EAP;
 use crate::{
-    config::{Profile, CHAP, EAP, PAP},
+    config::{Profile, CHAP, PAP},
     Result,
 };
 use serde_json::{json, Value};
@@ -99,9 +101,15 @@ impl Profile {
     }
 
     pub fn from_preferences(data: &[u8]) -> Result<Self> {
-        let mut flat: BTreeMap<String, Value> =
+        let mut flat: serde_json::Map<String, Value> =
             serde_json::from_slice(data).map_err(|_| "PROFILE: Invalid preferences")?;
         let mut cfg = Self::default();
+        cfg.patch(&mut flat);
+        Ok(cfg)
+    }
+
+    pub fn patch(&mut self, flat: &mut serde_json::Map<String, Value>) {
+        let cfg = self;
         for (key, value) in &mut cfg.boolean_setting {
             if let Some(v) = flat.get(key).and_then(Value::as_bool) {
                 *value = v;
@@ -116,9 +124,17 @@ impl Profile {
                 *value = v;
             }
         }
-        for (key, value) in cfg.string_setting.iter_mut().chain(&mut cfg.uri_setting) {
+        for (key, value) in &mut cfg.string_setting {
             if let Some(Value::String(v)) = flat.remove(key) {
+                if matches!(key.as_str(), "HOME_PASSWORD" | "PROXY_PASSWORD") {
+                    zeroize::Zeroize::zeroize(value);
+                }
                 *value = v;
+            }
+        }
+        for key in ["SSL_CERT_DIR", "LOG_DIR"] {
+            if let Some(Value::String(v)) = flat.remove(key) {
+                cfg.uri_setting.insert(key.to_owned(), v);
             }
         }
         for (key, value) in &mut cfg.set_setting {
@@ -131,12 +147,17 @@ impl Profile {
                     })
                     .collect();
             }
+        }
+        cfg.normalize();
+    }
+
+    pub fn normalize(&mut self) {
+        for value in self.set_setting.values_mut() {
             // Missing keys and explicit defaults must produce the same export.
             value.sort();
             value.dedup();
         }
-        cfg.uri_setting.retain(|_, value| !value.is_empty());
-        Ok(cfg)
+        self.uri_setting.retain(|_, value| !value.is_empty());
     }
 
     pub fn preferences(&self) -> Value {
@@ -156,6 +177,7 @@ impl Profile {
         Value::Object(flat)
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn summary(&self) -> String {
         format!(
             "[Hostname]\n{}\n\n[Username]\n{}\n\n[Port Number]\n{}",
@@ -166,6 +188,7 @@ impl Profile {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn settings() -> Value {
     json!({
         "defaults": Profile::default().preferences(),

@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "android"))]
 use crate::Result;
 use serde::Deserialize;
 use std::net::IpAddr;
@@ -44,6 +45,7 @@ pub struct Link {
     pub apps: Vec<String>,
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn summary(data: &[u8]) -> Result<String> {
     let link: Link = serde_json::from_slice(data).map_err(|_| "VPN: Invalid link properties")?;
     Ok(format(link))

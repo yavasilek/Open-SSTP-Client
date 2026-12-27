@@ -21,20 +21,20 @@ const EOF: i32 = -1;
 
 fn http_response(io: &mut impl Transport, leftover: &mut Vec<u8>) -> Result<u16> {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut buf = [0; IO_SIZE];
     loop {
         if Instant::now() >= deadline {
             return Err("HTTP: ERR_TIMEOUT");
         }
-        let count = io.read_network(&mut buf)?;
+        let offset = leftover.len();
+        leftover.resize(offset + IO_SIZE, 0);
+        let count = io.read_network(&mut leftover[offset..])?;
         match count {
             STOP => return Err("VPN: Stopped"),
             EOF => return Err("HTTP: Incomplete response"),
-            0 => continue,
-            _ => (),
+            n if (0..=IO_SIZE as i32).contains(&n) => leftover.truncate(offset + n as usize),
+            _ => return Err(MALFORMED),
         }
-        let start = leftover.len().saturating_sub(3);
-        leftover.extend_from_slice(buf.get(..count as usize).ok_or(MALFORMED)?);
+        let start = offset.saturating_sub(3);
         if let Some(pos) = leftover[start..].windows(4).position(|w| w == b"\r\n\r\n") {
             let end = start + pos + 4;
             if end > HEADER_LIMIT {
@@ -121,20 +121,28 @@ pub fn run(cfg: &Profile, io: &mut impl Transport) -> Result<()> {
 
     let mut session = Session::start(cfg, cert, io)?;
     let start = Instant::now();
-    let mut buf = [0; IO_SIZE];
+    // Read TLS directly into the framing buffer. At most one incomplete
+    // SSTP frame survives a read. Only move that suffix, never whole batches.
+    let mut end = pending.len();
+    pending.resize(IO_SIZE + MAX_PACKET, 0);
+    pending.shrink_to_fit();
     loop {
         let now = start.elapsed().as_millis() as u64;
-        let used = consume(&pending, |frame| session.receive(frame, now, io))?;
-        pending.drain(..used);
+        let used = consume(&pending[..end], |frame| session.receive(frame, now, io))?;
+        if used != 0 && used < end {
+            pending.copy_within(used..end, 0);
+        }
+        end -= used;
         session.tick(now, io)?;
-        match io.read_network(&mut buf)? {
+        match io.read_network(&mut pending[end..end + IO_SIZE])? {
             STOP => {
                 io.send(&control(6))?;
                 return Ok(());
             }
             EOF => return Err("SSTP_CONTROL: Connection closed by server"),
             0 => (), // timeout lets the clock advance even when the peer is silent
-            n => pending.extend_from_slice(buf.get(..n as usize).ok_or(MALFORMED)?),
+            n if (1..=IO_SIZE as i32).contains(&n) => end += n as usize,
+            _ => return Err(MALFORMED),
         }
     }
 }

@@ -13,8 +13,8 @@ android {
         applicationId "kittoku.osc"
         minSdk 23
         targetSdk 36
-        versionCode 62
-        versionName "1.10.10"
+        versionCode 63
+        versionName "1.10.11"
 
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
@@ -22,6 +22,8 @@ android {
     packaging {
         // Ship compressed libraries and extract only the device ABI at install.
         jniLibs.useLegacyPackaging = true
+        // No Kotlin reflection at runtime. Keep license and notice files.
+        resources.excludes += ["kotlin/kotlin.kotlin_builtins", "kotlin/**/*.kotlin_builtins"]
     }
 
     if (providers.gradleProperty("splitAbis").isPresent()) {

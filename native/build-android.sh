@@ -22,12 +22,14 @@ build_library() {
     # Reject missing symbols at link time instead of on Android.
     local flags="-C link-arg=-lc -C link-arg=-Wl,-z,defs,-soname,libsstp_wire.so,-z,max-page-size=16384"
     # ring compiles its C and assembly objects for each target using the NDK.
+    # Packed Android relocations are supported since our minimum SDK (23).
     local cc_target=${target//-/_}
     env "$linker=$toolchain/$compiler" \
         "CC_$cc_target=$toolchain/$compiler" "AR_$cc_target=$toolchain/llvm-ar" \
         "RUSTFLAGS=${RUSTFLAGS:-} $flags" \
-        cargo build --locked --release \
-        --manifest-path "$manifest" --target "$target" --target-dir "$target_dir"
+        cargo rustc --lib --locked --release \
+        --manifest-path "$manifest" --target "$target" --target-dir "$target_dir" \
+        -- -C link-arg=-Wl,--icf=safe,--pack-dyn-relocs=android
     mkdir -p "$output/$abi"
     install -m 755 "$target_dir/$target/release/libsstp_wire.so" "$output/$abi/libsstp_wire.so"
 }

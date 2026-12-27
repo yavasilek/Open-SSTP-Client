@@ -7,10 +7,9 @@ use crate::{
 use jni::{
     errors::Result,
     objects::{JObject, JObjectArray, JString, JValue as V},
-    sys::jbyteArray,
     JNIEnv,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub fn text(env: &mut JNIEnv, value: JObject) -> Result<String> {
@@ -104,28 +103,33 @@ impl<'a, 'j> Prefs<'a, 'j> {
             .filter_map(|k| k.strip_prefix(SAVED).map(str::to_owned))
             .collect())
     }
-    pub fn snapshot(&mut self) -> Result<Value> {
-        let mut values = Profile::default().preferences();
-        if let Value::Object(fields) = &mut values {
-            for (key, value) in fields {
-                match value {
-                    Value::Bool(b) => *b = self.flag(key, *b)?,
-                    Value::String(s) => {
-                        if let Some(v) = self.string(key)? {
-                            *s = v
-                        }
-                    }
-                    Value::Array(_) => {
-                        let obj = self.get(key)?;
-                        if !obj.is_null() && self.env.is_instance_of(&obj, "java/util/Set")? {
-                            *value = json!(strings(self.env, &obj)?);
-                        }
-                    }
-                    _ => {}
-                }
+    // Read directly into the only profile used by the VPN and retries.
+    // Never serialize credentials to an intermediate Java byte array.
+    pub fn profile(&mut self) -> Result<Profile> {
+        let mut cfg = Profile::default();
+        for (key, b) in &mut cfg.boolean_setting {
+            *b = self.flag(key, *b)?;
+        }
+        for (key, n) in &mut cfg.int_setting {
+            if let Some(v) = self.string(key)?.and_then(|s| s.parse().ok()) {
+                *n = v
             }
         }
-        Ok(values)
+        for (key, s) in cfg.string_setting.iter_mut().chain(&mut cfg.uri_setting) {
+            if let Some(v) = self.string(key)? {
+                *s = v
+            }
+        }
+        for (key, items) in &mut cfg.set_setting {
+            let obj = self.get(key)?;
+            if !obj.is_null() && self.env.is_instance_of(&obj, "java/util/Set")? {
+                *items = strings(self.env, &obj)?;
+            }
+            items.sort();
+            items.dedup();
+        }
+        cfg.uri_setting.retain(|_, s| !s.is_empty());
+        Ok(cfg)
     }
 }
 
@@ -224,19 +228,6 @@ pub fn commit(env: &mut JNIEnv, prefs: &JObject, patch: Value) -> Result<bool> {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_snapshot(
-    mut env: JNIEnv,
-    _: JObject,
-    prefs: JObject,
-) -> jbyteArray {
-    let result = Prefs::read(&mut env, &prefs).and_then(|mut p| p.snapshot());
-    match result {
-        Ok(values) => crate::android::json(&env, values),
-        Err(e) => checked(&mut env, Err(e)),
-    }
-}
-
-#[no_mangle]
 pub extern "system" fn Java_kittoku_osc_io_NativeClient_migrate(
     mut env: JNIEnv,
     _: JObject,
@@ -255,7 +246,7 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_migrate(
                 records.insert(name, raw);
             }
         }
-        let patch = storage::migrate(label, store.snapshot()?, records)
+        let patch = storage::migrate(label, store.profile()?.preferences(), records)
             .map_err(|_| jni::errors::Error::NullPtr("migration"))?;
         apply(&mut env, &prefs, &patch)
     })();

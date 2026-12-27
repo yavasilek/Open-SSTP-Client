@@ -2,6 +2,7 @@ package kittoku.osc.preference
 
 import android.content.SharedPreferences
 import kittoku.osc.io.NativeClient
+import kittoku.osc.io.TestClient
 import org.json.JSONObject
 
 // Legacy profile fixtures for Android tests.
@@ -9,14 +10,14 @@ private fun ByteArray.consumeString(): String =
     try { String(this, Charsets.UTF_8) } finally { fill(0) }
 
 internal fun exportProfile(prefs: SharedPreferences): ByteArray {
-    val snapshot = preferenceSnapshot(prefs)
-    return try { NativeClient.exportProfile(snapshot) } finally { snapshot.fill(0) }
+    val snapshot = TestClient.snapshot(prefs)
+    return try { TestClient.exportProfile(snapshot) } finally { snapshot.fill(0) }
 }
 
 internal fun deserializeProfile(input: ByteArray): JSONObject? {
     val json = try {
         if (!NativeClient.available) return null
-        NativeClient.importProfile(input)
+        TestClient.importProfile(input)
     } finally {
         input.fill(0)
     }

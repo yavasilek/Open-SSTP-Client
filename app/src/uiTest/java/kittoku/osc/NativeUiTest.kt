@@ -27,6 +27,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
 import kittoku.osc.io.NativeClient
+import kittoku.osc.io.TestClient
 import kittoku.osc.preference.ProfileStore
 import kittoku.osc.preference.exportProfile
 import kittoku.osc.service.ACTION_VPN_CONNECT
@@ -122,11 +123,16 @@ class NativeUiTest {
         createProfile()
         click("profile:Дом:1")
         edit("HOME_HOSTNAME", "unsaved.example")
+        val handle = activity.onRetainNonConfigurationInstance() as Long
+        assertTrue(handle > 0)
+        val exported = JSONObject(String(requireNotNull(NativeClient.exportDraft(handle))))
+        assertEquals("unsaved.example", exported.getJSONObject("stringSetting").getString("HOME_HOSTNAME"))
         controller.recreate()
         settle()
         assertEquals("vpn.example", prefs.getString("HOME_HOSTNAME", ""))
         click("save")
         assertEquals("unsaved.example", prefs.getString("HOME_HOSTNAME", ""))
+        assertNull(NativeClient.exportDraft(handle))
     }
 
     @Test fun tileRequiresPermissionAndAValidProfileToConnect() {
@@ -145,19 +151,19 @@ class NativeUiTest {
             override fun read(bytes: ByteArray, off: Int, len: Int) =
                 super.read(bytes, off, minOf(701, len))
         }
-        assertArrayEquals(raw, NativeClient.readProfile(chunks))
+        assertArrayEquals(raw, TestClient.readProfile(chunks))
         val endless = object : java.io.InputStream() {
             override fun read() = error("expected buffered reads")
             override fun read(bytes: ByteArray, off: Int, len: Int) = len
         }
-        assertNull(NativeClient.readProfile(endless))
+        assertNull(TestClient.readProfile(endless))
     }
 
     @Test fun nativeSnapshotPreservesAppSetsAndExcludesOtherRecords() {
         val apps = (1..1500).map { "app.$it" }.toSet()
         prefs.edit().putStringSet("ROUTE_SELECTED_APPS", apps)
             .putString("PROFILE.unrelated", "secret").putString("HOME_USERNAME", "тест").apply()
-        val raw = NativeClient.snapshot(prefs)
+        val raw = TestClient.snapshot(prefs)
         val data = JSONObject(String(raw))
         assertEquals("тест", data.getString("HOME_USERNAME"))
         assertFalse(data.has("PROFILE.unrelated"))
@@ -196,10 +202,25 @@ class NativeUiTest {
         assertEquals(ACTION_VPN_DISCONNECT, shadowOf(activity).nextStartedService.action)
         assertEquals("vpn.example", prefs.getString("HOME_HOSTNAME", ""))
         assertNull(shadowOf(activity).nextStartedService)
-        prefs.edit().putBoolean("ROOT_STATE", false).apply()
+        val cache = File(activity.cacheDir, "switch").apply { mkdirs() }
+        File(cache, "1.10.5.apk").writeText("pending")
+        prefs.edit().putBoolean("ROOT_STATE", false).putBoolean("AUTO_UPDATE", true)
+            .putBoolean("AUTO_INSTALL", true).putString("UPDATE_DEFERRED", "1.10.5")
+            .putInt("UPDATE_FROM_BUILD", 56).putString("UPDATE_VERSION","1.10.5").apply()
+        fun update(command: String) = NativeClient.update(prefs, null, command, "1.10.4", 56, 34,
+            false, cache.absolutePath)
+        assertEquals("1.10.5", update("ready"))
+        assertEquals("", update("submit"))
+        assertEquals("", update("resume"))
         settle()
+        assertEquals("", update("submit"))
         assertEquals(ACTION_VPN_CONNECT, shadowOf(activity).nextStartedService.action)
         assertEquals("second.example", prefs.getString("HOME_HOSTNAME", ""))
+        NativeClient.service(prefs, "start", "")
+        assertEquals("", update("submit"))
+        NativeClient.service(prefs, "stop", "")
+        assertEquals("1.10.5", update("submit"))
+        assertTrue(JSONObject(update("schedule")).getBoolean("resume"))
     }
 
     @Test fun connectionDetailsFollowLiveStateAndVisibilitySurvivesReconnect() {
@@ -218,7 +239,7 @@ class NativeUiTest {
         settle()
         assertNull(find(toggle))
         val link = """{"ru":true,"protocol":"TLSv1.3","suite":"AES","addresses":["10.0.0.2"],"dns":["10.0.0.1"],"routes":["0.0.0.0/0"],"apps":[]}"""
-        session(true, checkNotNull(NativeClient.status(link.toByteArray())))
+        session(true, checkNotNull(TestClient.status(link.toByteArray())))
         assertTrue(checked(toggle))
         assertTrue(summary().contains("IP-адрес  10.0.0.2"))
         assertTrue(summary().contains("TLSv1.3"))
@@ -368,10 +389,32 @@ class NativeUiTest {
         assertEquals(Intent.ACTION_VIEW, link.action)
         assertEquals("https://github.com/$repo", link.dataString)
         val release = """{"tag_name":"v1.10.5","draft":false,"prerelease":false,"html_url":"https://github.com/$repo/releases/tag/v1.10.5"}"""
-        val plan = JSONObject(String(NativeClient.updatePlan(release.toByteArray(), "1.10.4", true)!!))
+        val plan = JSONObject(String(TestClient.updatePlan(release.toByteArray(), "1.10.4", true)!!))
         assertEquals("https://raw.githubusercontent.com/$repo/v1.10.5/downloads/", plan.getString("base"))
         assertEquals("Open-SSTP-1.10.5-arm64.apk", plan.getString("name"))
         assertEquals("SHA256SUMS-1.10.5.txt", plan.getString("sums"))
+    }
+
+    @Test fun installationReusesOneBufferAndWritesExactlyTheVerifiedBytes() {
+        val bytes = ByteArray(65537) { it.toByte() }
+        val file = File(activity.cacheDir, "stage.apk").apply { writeBytes(bytes) }
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        prefs.edit().putString("UPDATE_SHA256", hash).apply()
+        val session = object : java.io.ByteArrayOutputStream() {
+            var previous: ByteArray? = null
+            var writes = 0
+            override fun write(data: ByteArray, offset: Int, length: Int) {
+                if (previous != null) assertSame(previous, data)
+                previous = data
+                writes++
+                super.write(data, offset, length)
+            }
+        }
+        assertTrue(NativeClient.stage(prefs, file.absolutePath, session))
+        assertTrue(session.writes > 1)
+        assertTrue(session.previous!!.size <= 16384)
+        assertArrayEquals(bytes, session.toByteArray())
     }
 
     @Test fun updateRejectsMismatchedSignersPackageVersionAndChecksum() {
@@ -435,7 +478,21 @@ class NativeUiTest {
         prefs.edit().putBoolean("ROOT_STATE", true).apply()
         assertEquals("", run("manual"))
         assertEquals("", run("submit"))
-        prefs.edit().putBoolean("ROOT_STATE", false).apply()
+        assertEquals("", run("deliver"))
+        assertEquals("", run("resume"))
+        NativeClient.service(prefs, "stop", "")
+        // Offline revalidation on disconnect. The platform forbids any network operation.
+        assertEquals("verified", run("resume"))
+        assertEquals("1.10.5", run("deliver"))
+        run("submitted")
+        assertEquals("", run("resume"))
+        run("deliver")
+        run("confirm")
+        assertEquals("", run("resume"))
+        run("unattended")
+        run("deliver")
+        run("disable")
+        assertEquals("", run("resume"))
         val session = java.io.ByteArrayOutputStream()
         assertTrue(NativeClient.stage(prefs, target.absolutePath, session))
         assertEquals("abc", session.toString())

@@ -60,7 +60,8 @@ internal object Updates {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true).setPeriodic(period).build())
         }
-        if (plan.optBoolean("due", false)) check(context, automatic = true)
+        if (plan.optBoolean("resume")) afterVpnStopped(context)
+        else if (plan.optBoolean("due")) check(context, automatic = true)
     }
 
     fun automatic(context: Context, on: Boolean) {
@@ -97,25 +98,36 @@ internal object Updates {
             return
         }
         checking = true
+        process(app, if (automatic) "background" else "check") {
+            checking = false
+            finished?.invoke()
+        }
+    }
+
+    fun afterVpnStopped(context: Context) = process(context.applicationContext, "resume")
+
+    private fun process(app: Context, command: String, finished: (() -> Unit)? = null) {
         worker.execute {
             try {
-                when (action(app, if (automatic) "background" else "check", ReleaseFiles(app))) {
+                when (action(app, command, ReleaseFiles(app))) {
                     "current", "invalid" -> cancelNotice(app)
-                    "ready" -> {
-                        if (Build.VERSION.SDK_INT >= 31 && canSubmit(app) &&
-                            UpdateInstaller.submit(app, ReleaseFiles.apk(app, ready(app)))) return@execute
-                        UpdateInstaller.notifyReady(app)
-                    }
+                    "ready", "verified" -> deliver(app)
                 }
             } catch (_: Exception) {
                 action(app, "failed")
             } finally {
-                main.post {
-                    checking = false
-                    finished?.invoke()
-                }
+                if (finished != null) main.post { finished() }
             }
         }
+    }
+
+    private fun deliver(app: Context) {
+        val version = action(app, "deliver")
+        if (Build.VERSION.SDK_INT >= 31 && version.isNotEmpty() && allowed(app) &&
+            UpdateInstaller.submit(app, ReleaseFiles.apk(app, version))) {
+            action(app, "submitted")
+            cancelNotice(app)
+        } else UpdateInstaller.notifyReady(app)
     }
 
     fun install(activity: Activity) {

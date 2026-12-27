@@ -31,6 +31,9 @@ pub struct Policy {
 }
 
 impl Policy {
+    pub fn automatic(&self) -> bool {
+        self.sdk >= 31 && self.enabled && self.unattended
+    }
     pub fn evaluate(&self) -> Value {
         let newer =
             matches!((version(&self.version), version(&self.installed)), (Some(a),Some(b)) if a>b);
@@ -44,7 +47,7 @@ impl Policy {
             "ready": if ready { &self.version } else { "" },
             "period": if self.enabled { DAY } else { 0 },
             "due": self.enabled && !(0..DAY).contains(&self.now.saturating_sub(self.last)),
-            "submit": ready && self.sdk >= 31 && self.enabled && self.unattended && !self.vpn
+            "submit": ready && self.automatic() && !self.vpn
         })
     }
 }
@@ -134,7 +137,7 @@ pub fn stream_verified(path: &Path, hash: &str, mut write: impl FnMut(&[u8]) -> 
         return false;
     }
     let mut sha = Sha256::new();
-    let mut buffer = [0u8; 16384];
+    let mut buffer = [0u8; crate::android_io::CHUNK];
     let mut remaining = metadata.len() as usize;
     loop {
         let Ok(n) = file.read(&mut buffer) else {

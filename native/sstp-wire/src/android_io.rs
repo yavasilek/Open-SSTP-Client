@@ -10,16 +10,21 @@ use jni::{
 use std::{fs::File, io::Write};
 use zeroize::Zeroizing;
 
-const CHUNK: usize = 16384;
+pub const CHUNK: usize = 16384;
 const MAX_PROFILE: usize = 16 * 1024 * 1024;
 
-fn copy(env: &mut JNIEnv, input: &JObject, path: &str, limit: usize) -> Result<jbyteArray> {
+fn copy(
+    env: &mut JNIEnv,
+    input: &JObject,
+    path: &str,
+    limit: usize,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let mut memory = Zeroizing::new(Vec::new());
     let mut file = if path.is_empty() {
         None
     } else {
         let Ok(file) = File::create(path) else {
-            return Ok(std::ptr::null_mut());
+            return Ok(None);
         };
         Some(file)
     };
@@ -37,7 +42,7 @@ fn copy(env: &mut JNIEnv, input: &JObject, path: &str, limit: usize) -> Result<j
         .l()?;
     loop {
         if env.call_method(&thread, "isInterrupted", "()Z", &[])?.z()? {
-            return Ok(std::ptr::null_mut());
+            return Ok(None);
         }
         let n = env
             .call_method(input, "read", "([B)I", &[V::Object(&buffer)])?
@@ -46,32 +51,47 @@ fn copy(env: &mut JNIEnv, input: &JObject, path: &str, limit: usize) -> Result<j
             break;
         }
         if n <= 0 || n as usize > remaining || n as usize > chunk {
-            return Ok(std::ptr::null_mut());
+            return Ok(None);
         }
         let n = n as usize;
         remaining -= n;
         env.get_byte_array_region(&buffer, 0, &mut buf[..n])?;
-        memory.extend(buf[..n].iter().map(|&b| b as u8));
+        // JNI jbyte is i8. This immutable view has the same alignment and
+        // length, and every i8 bit pattern is a valid u8.
+        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n) };
         if let Some(f) = file.as_mut() {
-            if f.write_all(&memory).is_err() {
-                return Ok(std::ptr::null_mut());
+            if f.write_all(bytes).is_err() {
+                return Ok(None);
             }
-            memory.clear();
+        } else {
+            memory.extend_from_slice(bytes);
         }
     }
     if file.is_some() && remaining == limit {
-        return Ok(std::ptr::null_mut());
+        return Ok(None);
     }
-    Ok(env.byte_array_from_slice(&memory)?.into_raw())
+    Ok(Some(memory))
 }
 
+pub fn profile(env: &mut JNIEnv, input: &JObject) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    copy(env, input, "", MAX_PROFILE)
+}
+
+fn array(env: &JNIEnv, data: Option<Zeroizing<Vec<u8>>>) -> Result<jbyteArray> {
+    match data {
+        Some(bytes) => Ok(env.byte_array_from_slice(&bytes)?.into_raw()),
+        None => Ok(std::ptr::null_mut()),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 #[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_readProfile(
+pub extern "system" fn Java_kittoku_osc_io_TestClient_readProfile(
     mut env: JNIEnv,
     _: JObject,
     input: JObject,
 ) -> jbyteArray {
-    let result = copy(&mut env, &input, "", MAX_PROFILE);
+    let result = profile(&mut env, &input).and_then(|data| array(&env, data));
     checked(&mut env, result)
 }
 
@@ -127,7 +147,7 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_receive(
         if !env.exception_check()? {
             env.call_method(input, "close", "()V", &[])?;
         }
-        result
+        array(&env, result?)
     })();
     checked(&mut env, result)
 }

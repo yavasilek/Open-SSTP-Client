@@ -18,6 +18,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.documentfile.provider.DocumentFile
 import kittoku.osc.R
+import kittoku.osc.update.Updates
 import kittoku.osc.control.Controller
 import kittoku.osc.io.NativeClient
 import kittoku.osc.preference.appPreferences
@@ -144,7 +145,10 @@ internal class SstpVpnService : VpnService() {
             runCatching { logWriter?.close() }
             logWriter = null
         }
-        if (NativeClient.available) NativeClient.service(prefs, "stop", "")
+        if (NativeClient.available) {
+            NativeClient.service(prefs, "stop", "")
+            Updates.afterVpnStopped(this)
+        }
         requestTileRefresh()
         super.onDestroy()
     }
