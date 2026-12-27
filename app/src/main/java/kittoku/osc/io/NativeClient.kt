@@ -13,6 +13,16 @@ internal interface NativePlatform {
     fun onNotice(message: String, retry: Boolean)
 }
 
+internal interface ExitPlatform {
+    fun fetch(url: String, limit: Int)
+}
+
+internal interface UpdatePlatform {
+    fun download(url: String, path: String, limit: Int): ByteArray?
+    fun metadata(path: String): ByteArray?
+    fun progress(state: String): Boolean
+}
+
 internal object NativeClient {
     val available = try {
         System.loadLibrary("sstp_wire")
@@ -22,12 +32,18 @@ internal object NativeClient {
     }
 
     external fun settings(): ByteArray
+    external fun profileChange(data: ByteArray): ByteArray
+    external fun updatePolicy(data: ByteArray): ByteArray?
+    external fun checkUpdate(platform: UpdatePlatform, data: ByteArray): ByteArray
     external fun updatePlan(data: ByteArray, installed: String, arm64: Boolean): ByteArray?
     external fun importProfile(profile: ByteArray): ByteArray?
+    external fun exportDraft(data: ByteArray): ByteArray?
     external fun exportProfile(preferences: ByteArray): ByteArray
     external fun validate(preferences: ByteArray): String?
     external fun status(link: ByteArray): String?
-    external fun traffic(elapsedMs: Long, ru: Boolean): Array<String>
-    external fun publicIp(response: ByteArray): String?
+    external fun bindExit(previous: Long, addresses: Int, defaults: Int): Long
+    external fun exitValue(platform: ExitPlatform, id: Long, now: Long): String
+    external fun finishExit(id: Long, now: Long, data: ByteArray?)
+    external fun tileState(active: Boolean, prepared: Boolean, profile: ByteArray?): Int
     external fun run(platform: NativePlatform, preferences: ByteArray): String?
 }

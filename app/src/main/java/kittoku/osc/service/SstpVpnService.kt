@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.TileService
@@ -21,9 +22,6 @@ import kittoku.osc.R
 import kittoku.osc.control.Controller
 import kittoku.osc.control.LogWriter
 import kittoku.osc.preference.OscPrefKey
-import kittoku.osc.preference.accessor.getBooleanPrefValue
-import kittoku.osc.preference.accessor.getURIPrefValue
-import kittoku.osc.preference.accessor.setStringPrefValue
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -90,8 +88,8 @@ internal class SstpVpnService : VpnService() {
 
                 beForegrounded()
                 cancelNotification(NOTIFICATION_ERROR_ID)
-                setStringPrefValue("", OscPrefKey.HOME_STATUS, prefs)
-                if (getBooleanPrefValue(OscPrefKey.LOG_DO_SAVE_LOG, prefs)) {
+                prefs.edit().remove(OscPrefKey.HOME_STATUS).apply()
+                if (prefs.getBoolean(OscPrefKey.LOG_DO_SAVE_LOG, false)) {
                     try {
                         prepareLogWriter()
                     } catch (_: SecurityException) {
@@ -121,7 +119,7 @@ internal class SstpVpnService : VpnService() {
         val currentDateTime = SimpleDateFormat("yyyyMMddHHmmss", Locale.getDefault()).format(Date())
         val filename = "log_osc_${currentDateTime}.txt"
 
-        val prefURI = getURIPrefValue(OscPrefKey.LOG_DIR, prefs)
+        val prefURI = prefs.getString(OscPrefKey.LOG_DIR, null)?.takeIf { it.isNotEmpty() }?.let(Uri::parse)
         if (prefURI == null) {
             notifyError("LOG: ERR_NULL_PREFERENCE")
             return
@@ -192,7 +190,7 @@ internal class SstpVpnService : VpnService() {
     }
 
     internal fun notifyError(message: String) {
-        setStringPrefValue(message, OscPrefKey.HOME_STATUS, prefs)
+        prefs.edit().putString(OscPrefKey.HOME_STATUS, message).apply()
         notifyMessage(message, NOTIFICATION_ERROR_ID, NOTIFICATION_ERROR_CHANNEL)
     }
 

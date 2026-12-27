@@ -16,8 +16,6 @@ import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import kittoku.osc.R
 import kittoku.osc.activity.MainActivity
-import kittoku.osc.preference.OscPrefKey
-import kittoku.osc.preference.appPreferences
 import java.io.File
 
 internal class UpdateJob : JobService() {
@@ -79,8 +77,7 @@ internal object UpdateInstaller {
                     file.inputStream().use { it.copyTo(out) }
                     session.fsync(out)
                 }
-                val prefs = appPreferences(context)
-                if (prefs.getBoolean(OscPrefKey.ROOT_STATE, false) || !prefs.getBoolean(Updates.INSTALL, false)) {
+                if (!Updates.canSubmit(context)) {
                     session.abandon()
                     return false
                 }

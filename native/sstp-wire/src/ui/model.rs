@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 const PAGE_SIZE: usize = 28;
-pub const SAVED: &str = "PROFILE.";
+pub use crate::storage::SAVED;
 pub const ADVANCED: &str = "show_advanced_settings";
 const SHOW_DETAILS: &str = "show_connection_details";
 const LOOKUP_IP: &str = "lookup_public_ip";
@@ -100,13 +100,62 @@ fn stored(key: &str, value: impl serde::Serialize) -> Effect {
     Effect::Store(json!({(key):value}))
 }
 
+#[derive(Deserialize, serde::Serialize)]
+pub struct Draft {
+    pub original: String,
+    pub name: String,
+    pub dirty: bool,
+    pub prefs: Value,
+}
+
 impl State {
+    pub fn open(&self, original: &str, profile: &Profile) -> Draft {
+        let name = if original.is_empty() {
+            crate::storage::free_name(
+                self.tr("Profile", "Профиль"),
+                &self.profiles.iter().cloned().collect(),
+            )
+        } else {
+            original.to_owned()
+        };
+        Draft {
+            original: original.into(),
+            name,
+            dirty: original.is_empty(),
+            prefs: profile.preferences(),
+        }
+    }
+
+    pub fn change(&self, patch: &Value) -> Option<Draft> {
+        if self.route != "editor" && !self.route.starts_with("apps:") {
+            return None;
+        }
+        let values = patch.as_object()?;
+        if !values.keys().all(|key| fields::all().any(|f| f.key == key)) {
+            return None;
+        }
+        let mut prefs = self.profile.preferences();
+        prefs.as_object_mut()?.extend(values.clone());
+        Some(Draft {
+            original: self.original.clone(),
+            name: self.name.clone(),
+            dirty: true,
+            prefs,
+        })
+    }
+
+    pub fn restore(&mut self, draft: Draft) {
+        self.original = draft.original;
+        self.name = draft.name;
+        self.dirty = draft.dirty;
+        self.prefs = draft.prefs;
+    }
+
     pub fn init(&mut self) -> crate::Result<()> {
-        let flat = zeroize::Zeroizing::new(
-            serde_json::to_vec(&self.prefs).map_err(|_| "Invalid preferences")?,
-        );
-        self.prefs = Value::Null;
-        self.profile = Profile::from_preferences(&flat)?;
+        if !self.prefs.is_null() {
+            self.profile = crate::storage::normalized(&self.prefs)?;
+            self.prefs = Value::Null;
+        }
         self.profiles.sort_by_cached_key(|name| name.to_lowercase());
         if let Some(apps) = self.apps.as_mut() {
             apps.sort_by_cached_key(|(_, label)| label.to_lowercase());
@@ -708,6 +757,14 @@ impl State {
             "back" if self.route != "home" => Effect::Draw("home".into()),
             "back" => Effect::Command("finish", String::new()),
             "power" if self.switching => Effect::None,
+            "granted" if self.active => Effect::Command("disconnect", String::new()),
+            // A successful permission result can race an Android service
+            // teardown. Wait until the old TUN is gone, then validate again.
+            "resume" if self.active || !self.switching => Effect::None,
+            "resume" => match saved {
+                Some(profile) if profile.validate().is_ok() => Effect::Command("start", key.into()),
+                _ => Effect::Command("cancel_switch", String::new()),
+            },
             "power" if self.active && key == self.selected => {
                 Effect::Command("disconnect", String::new())
             }
@@ -726,6 +783,11 @@ impl State {
             LOOKUP_IP => stored(LOOKUP_IP, !self.lookup_public_ip),
             SHOW_DETAILS if self.connected() && !self.switching => {
                 stored(SHOW_DETAILS, !self.show_connection_details)
+            }
+            "folder_result"
+                if self.route == "editor" && matches!(key, "SSL_CERT_DIR" | "LOG_DIR") =>
+            {
+                stored(key, value)
             }
             "apply" => fields::all()
                 .find(|f| f.key == key)

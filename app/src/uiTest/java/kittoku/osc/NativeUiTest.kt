@@ -31,7 +31,8 @@ import kittoku.osc.preference.ProfileStore
 import kittoku.osc.preference.exportProfile
 import kittoku.osc.service.ACTION_VPN_CONNECT
 import kittoku.osc.service.ACTION_VPN_DISCONNECT
-import kittoku.osc.update.InvalidUpdate
+import kittoku.osc.io.UpdatePlatform
+import java.io.File
 import kittoku.osc.update.ReleaseFiles
 import kittoku.osc.update.Updates
 import org.json.JSONObject
@@ -115,6 +116,26 @@ class NativeUiTest {
         assertNull(find("profile:Дом:1"))
         assertEquals("Дача", ProfileStore(prefs).selected)
         assertEquals("other", prefs.getString("HOME_PASSWORD", null))
+    }
+
+    @Test fun draftSurvivesRotationWithoutChangingTheActiveProfile() {
+        createProfile()
+        click("profile:Дом:1")
+        edit("HOME_HOSTNAME", "unsaved.example")
+        controller.recreate()
+        settle()
+        assertEquals("vpn.example", prefs.getString("HOME_HOSTNAME", ""))
+        click("save")
+        assertEquals("unsaved.example", prefs.getString("HOME_HOSTNAME", ""))
+    }
+
+    @Test fun tileRequiresPermissionAndAValidProfileToConnect() {
+        assertEquals(2, NativeClient.tileState(true, false, null))
+        assertEquals(0, NativeClient.tileState(false, false, null))
+        assertEquals(0, NativeClient.tileState(false, true, "{}".toByteArray()))
+        createProfile()
+        val profile = ProfileStore(prefs).load("Дом:1")!!.toString().toByteArray()
+        assertEquals(1, NativeClient.tileState(false, true, profile))
     }
 
     @Test fun switchDisconnectsBeforeApplyingSecondProfile() {
@@ -304,7 +325,6 @@ class NativeUiTest {
         val repo = "yavasilek/Open-SSTP-Client-Rust"
         assertEquals(Intent.ACTION_VIEW, link.action)
         assertEquals("https://github.com/$repo", link.dataString)
-        assertEquals("https://api.github.com/repositories/1487729565/releases/latest", ReleaseFiles.LATEST)
         val release = """{"tag_name":"v1.10.5","draft":false,"prerelease":false,"html_url":"https://github.com/$repo/releases/tag/v1.10.5"}"""
         val plan = JSONObject(String(NativeClient.updatePlan(release.toByteArray(), "1.10.4", true)!!))
         assertEquals("https://raw.githubusercontent.com/$repo/v1.10.5/downloads/", plan.getString("base"))
@@ -313,22 +333,64 @@ class NativeUiTest {
     }
 
     @Test fun updateRejectsMismatchedSignersPackageVersionAndChecksum() {
-        val sha = "ab".repeat(32)
-        val sums = "$sha  app.apk"
-        assertEquals(sha, ReleaseFiles.checksum(sums,"app.apk"))
-        for (bad in listOf("00  app.apk","$sums\n$sums","$sums.old")) {
-            assertThrows(InvalidUpdate::class.java) { ReleaseFiles.checksum(bad,"app.apk") }
-        }
+        val directory = File(activity.cacheDir, "checks").apply { mkdirs() }
+        val target = File(directory, "1.10.5.apk")
+        val sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  Open-SSTP-1.10.5.apk"
+        val release = """{"tag_name":"v1.10.5","draft":false,"prerelease":false,
+            "html_url":"https://github.com/yavasilek/Open-SSTP-Client-Rust/releases/tag/v1.10.5"}"""
+        val request = JSONObject().put("directory",directory.absolutePath).put("installed","1.10.4")
+            .put("arm64",false).put("cached","").put("hash","").put("verify_only",false)
         fun info(code: Long, cert: String = "abcd", name: String = "kittoku.osc") = PackageInfo().apply {
             packageName = name
             versionName = "1.10.5"
             longVersionCode = code
             signingInfo = SigningInfo().also { shadowOf(it).setSignatures(arrayOf(Signature(cert))) }
         }
-        assertTrue(ReleaseFiles.compatible(info(56),info(57),"1.10.5"))
-        assertFalse(ReleaseFiles.compatible(info(56),info(57,"abcd","other"),"1.10.5"))
-        assertFalse(ReleaseFiles.compatible(info(56),info(57,"1234"),"1.10.5"))
-        assertFalse(ReleaseFiles.compatible(info(56),info(56),"1.10.5"))
-        assertFalse(ReleaseFiles.compatible(info(56),info(57),"1.10.6"))
+        val platform = object : UpdatePlatform {
+            var candidate = info(57)
+            var manifest = sums
+            var payload = "abc"
+            var network = true
+            override fun download(url: String, path: String, limit: Int): ByteArray {
+                assertTrue(network)
+                if (path.isEmpty()) {
+                    if (url.endsWith("SHA256SUMS-1.10.5.txt")) return manifest.toByteArray()
+                    assertEquals("https://api.github.com/repositories/1487729565/releases/latest", url)
+                    return release.toByteArray()
+                }
+                assertTrue(url.endsWith("/Open-SSTP-1.10.5.apk"))
+                File(path).writeText(payload)
+                return byteArrayOf()
+            }
+            override fun metadata(path: String) = ReleaseFiles.packages(info(56), candidate)
+            override fun progress(state: String) = true
+        }
+        fun run() = JSONObject(String(NativeClient.checkUpdate(platform, request.toString().toByteArray())))
+        for (bad in listOf("00  Open-SSTP-1.10.5.apk", "$sums\n$sums", "$sums.old")) {
+            platform.manifest = bad
+            assertEquals("invalid", run().getString("status"))
+        }
+        platform.manifest = sums
+        for (bad in listOf(info(57,"abcd","other"),info(57,"1234"),info(56),
+            info(55),info(57).apply { versionName = "1.10.6" },info(57).apply { signingInfo = null })) {
+            platform.candidate = bad
+            assertEquals("invalid", run().getString("status"))
+            assertTrue(directory.listFiles()!!.isEmpty())
+        }
+        platform.candidate = info(57)
+        platform.payload = "bad"
+        assertEquals("invalid", run().getString("status"))
+        assertFalse(target.exists())
+        platform.payload = "abc"
+        val result = run()
+        assertEquals("ready", result.getString("status"))
+        assertEquals("abc", target.readText())
+        platform.network = false
+        request.put("cached", "1.10.5").put("hash", result.getString("hash")).put("verify_only", true)
+        assertEquals("verified", run().getString("status"))
+        target.writeText("changed")
+        assertEquals("invalid", run().getString("status"))
+        request.put("cached", "../1.10.5")
+        assertEquals("invalid", run().getString("status"))
     }
 }

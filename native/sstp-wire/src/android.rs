@@ -336,6 +336,21 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_settings(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_profileChange(
+    mut env: JNIEnv,
+    _class: JObject,
+    data: JByteArray,
+) -> jbyteArray {
+    match input(&env, data).and_then(|raw| crate::storage::transaction(&raw)) {
+        Ok(value) => json(&env, value),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_kittoku_osc_io_NativeClient_exportProfile(
     env: JNIEnv,
     _class: JObject,
@@ -375,40 +390,91 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_status(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_traffic(
-    mut env: JNIEnv,
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_bindExit(
+    _env: JNIEnv,
     _class: JObject,
-    elapsed_ms: jni::sys::jlong,
-    ru: jni::sys::jboolean,
-) -> jni::sys::jobjectArray {
-    let fields = crate::traffic::display(elapsed_ms.max(0) as u64, ru != 0);
-    let Ok(values) = env.new_object_array(fields.len() as i32, "java/lang/String", JObject::null())
-    else {
-        return std::ptr::null_mut();
-    };
-    for (i, field) in fields.iter().enumerate() {
-        if env
-            .new_string(field)
-            .and_then(|s| env.set_object_array_element(&values, i as i32, s))
-            .is_err()
-        {
-            return std::ptr::null_mut();
-        }
-    }
-    values.into_raw()
+    previous: i64,
+    addresses: i32,
+    defaults: i32,
+) -> i64 {
+    crate::exit::EXIT.lock().map_or(0, |mut lookup| {
+        lookup.bind(previous, addresses as u8, defaults as u8)
+    })
 }
 
 #[no_mangle]
-pub extern "system" fn Java_kittoku_osc_io_NativeClient_publicIp(
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_exitValue(
+    mut env: JNIEnv,
+    _class: JObject,
+    platform: JObject,
+    id: i64,
+    now: i64,
+) -> jstring {
+    use crate::exit::{Step, EXIT, LIMIT};
+    let step = EXIT.lock().map(|mut lookup| lookup.poll(id, now));
+    let text = match step {
+        Ok(Step::Show(text)) => text,
+        Ok(Step::Fetch(url)) => {
+            // Release the mutex before Android starts the network worker.
+            let started = env.new_string(url).and_then(|url| {
+                env.call_method(
+                    platform,
+                    "fetch",
+                    "(Ljava/lang/String;I)V",
+                    &[Value::Object(&url), Value::Int(LIMIT)],
+                )
+            });
+            if started.is_err() {
+                return std::ptr::null_mut();
+            }
+            "…".into()
+        }
+        Err(_) => "—".into(),
+    };
+    env.new_string(text)
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_finishExit(
     env: JNIEnv,
     _class: JObject,
+    id: i64,
+    now: i64,
     data: JByteArray,
-) -> jstring {
-    input(&env, data)
-        .ok()
-        .and_then(|raw| crate::status::public_ip(&raw))
-        .and_then(|ip| env.new_string(ip).ok())
-        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+) {
+    let body = if data.is_null() {
+        None
+    } else {
+        input(&env, data).ok()
+    };
+    if let Ok(mut lookup) = crate::exit::EXIT.lock() {
+        lookup.complete(id, now, body.as_ref().map_or(&[], |s| s.as_slice()));
+    }
+}
+
+// Android Tile.STATE_UNAVAILABLE, INACTIVE, ACTIVE. A running VPN must
+// remain stoppable even if the user has edited the stored profile.
+#[no_mangle]
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_tileState(
+    env: JNIEnv,
+    _class: JObject,
+    active: jni::sys::jboolean,
+    prepared: jni::sys::jboolean,
+    data: JByteArray,
+) -> i32 {
+    if active != 0 {
+        return 2;
+    }
+    if prepared == 0 || data.is_null() {
+        return 0;
+    }
+    i32::from(
+        input(&env, data)
+            .and_then(|raw| Profile::from_preferences(&raw))
+            .and_then(|p| p.validate())
+            .is_ok(),
+    )
 }
 
 #[no_mangle]
@@ -427,4 +493,119 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_updatePlan(
     };
     crate::update::plan(&raw, &String::from(version), arm64 != 0)
         .map_or(std::ptr::null_mut(), |v| json(&env, v))
+}
+
+struct Updates<'a, 'j> {
+    env: &'a mut JNIEnv<'j>,
+    platform: JObject<'j>,
+}
+
+impl crate::updater::Platform for Updates<'_, '_> {
+    fn download(
+        &mut self,
+        url: &str,
+        path: Option<&std::path::Path>,
+        limit: usize,
+    ) -> Option<Vec<u8>> {
+        let address = self.env.new_string(url).ok()?;
+        let path = self
+            .env
+            .new_string(path.map_or(Some(""), |p| p.to_str())?)
+            .ok()?;
+        let data = self
+            .env
+            .call_method(
+                &self.platform,
+                "download",
+                "(Ljava/lang/String;Ljava/lang/String;I)[B",
+                &[
+                    Value::Object(&address),
+                    Value::Object(&path),
+                    Value::Int(limit as i32),
+                ],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+        if data.is_null() {
+            return None;
+        }
+        let data = JByteArray::from(data);
+        if self.env.get_array_length(&data).ok()? as usize > limit {
+            return None;
+        }
+        self.env.convert_byte_array(data).ok()
+    }
+
+    fn metadata(&mut self, path: &std::path::Path) -> Option<Vec<u8>> {
+        let path = self.env.new_string(path.to_str()?).ok()?;
+        let data = self
+            .env
+            .call_method(
+                &self.platform,
+                "metadata",
+                "(Ljava/lang/String;)[B",
+                &[Value::Object(&path)],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+        if data.is_null() {
+            return None;
+        }
+        self.env.convert_byte_array(JByteArray::from(data)).ok()
+    }
+
+    fn progress(&mut self, state: &str) -> bool {
+        let Ok(state) = self.env.new_string(state) else {
+            return false;
+        };
+        self.env
+            .call_method(
+                &self.platform,
+                "progress",
+                "(Ljava/lang/String;)Z",
+                &[Value::Object(&state)],
+            )
+            .and_then(|v| v.z())
+            .unwrap_or(false)
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_checkUpdate<'j>(
+    mut env: JNIEnv<'j>,
+    _class: JObject,
+    platform: JObject<'j>,
+    data: JByteArray,
+) -> jbyteArray {
+    let Ok(raw) = input(&env, data) else {
+        return std::ptr::null_mut();
+    };
+    let result = crate::updater::run(
+        &mut Updates {
+            env: &mut env,
+            platform,
+        },
+        &raw,
+    );
+    if env.exception_check().unwrap_or(true) {
+        return std::ptr::null_mut();
+    }
+    json(&env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_updatePolicy(
+    env: JNIEnv,
+    _class: JObject,
+    data: JByteArray,
+) -> jbyteArray {
+    let Some(policy) = input(&env, data)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<crate::updater::Policy>(&bytes).ok())
+    else {
+        return std::ptr::null_mut();
+    };
+    json(&env, policy.evaluate())
 }

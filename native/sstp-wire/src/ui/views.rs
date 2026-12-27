@@ -497,9 +497,92 @@ impl<'j> Ui<'_, 'j> {
         self.env.call_method(
             &self.activity,
             "install",
-            "(Landroid/view/View;Landroid/widget/ScrollView;Ljava/lang/String;)V",
-            &[V::Object(&root), V::Object(&scroll), V::Object(&page)],
+            "(Landroid/view/View;Landroid/widget/ScrollView;Ljava/lang/String;Z)V",
+            &[
+                V::Object(&root),
+                V::Object(&scroll),
+                V::Object(&page),
+                V::Bool(
+                    self.state
+                        .profile
+                        .flag("ROUTE_DO_SHOW_BACKGROUND_APPS")
+                        .into(),
+                ),
+            ],
         )?;
         Ok(())
     }
+}
+
+// Update only the existing text labels. Never rebuild the view tree or
+// read profiles on a timer. A zero delay stops the Android callback.
+#[no_mangle]
+pub extern "system" fn Java_kittoku_osc_activity_MainActivity_nativeTick(
+    mut env: jni::JNIEnv,
+    activity: JObject,
+    content: JObject,
+    ms: i64,
+    ru: jni::sys::jboolean,
+) -> i64 {
+    let mut update = || -> Result<i64> {
+        let mut fields = None;
+        let elapsed = ms.max(0);
+        for (index, key) in [
+            "elapsed",
+            "rx_rate",
+            "tx_rate",
+            "rx_bytes",
+            "tx_bytes",
+            "total_bytes",
+            "public_ip",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tag = env.new_string(key)?;
+            let view = env
+                .call_method(
+                    &content,
+                    "findViewWithTag",
+                    "(Ljava/lang/Object;)Landroid/view/View;",
+                    &[V::Object(&tag)],
+                )?
+                .l()?;
+            if view.is_null() {
+                if index == 0 {
+                    return Ok(0);
+                }
+                continue;
+            }
+            let next = if key == "public_ip" {
+                env.call_method(&activity, "publicIp", "()Ljava/lang/String;", &[])?
+                    .l()?
+            } else {
+                let values =
+                    fields.get_or_insert_with(|| crate::traffic::display(elapsed as u64, ru != 0));
+                JObject::from(env.new_string(&values[index])?)
+            };
+            let previous = env
+                .call_method(&view, "getText", "()Ljava/lang/CharSequence;", &[])?
+                .l()?;
+            if !env
+                .call_method(
+                    &next,
+                    "contentEquals",
+                    "(Ljava/lang/CharSequence;)Z",
+                    &[V::Object(&previous)],
+                )?
+                .z()?
+            {
+                env.call_method(
+                    view,
+                    "setText",
+                    "(Ljava/lang/CharSequence;)V",
+                    &[V::Object(&next)],
+                )?;
+            }
+        }
+        Ok(1000 - elapsed % 1000)
+    };
+    update().unwrap_or(0)
 }

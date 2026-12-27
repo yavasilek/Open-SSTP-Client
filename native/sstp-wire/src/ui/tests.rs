@@ -269,3 +269,50 @@ fn connection_and_permission_flow() {
         Effect::None
     ));
 }
+
+#[test]
+fn grant_waits_for_old_tunnel_and_revalidates_selected_profile() {
+    let mut s = state(json!({"HOME_HOSTNAME":"vpn.example"}));
+    s.active = true;
+    s.switching = true;
+    assert!(matches!(
+        s.event("granted", "", None),
+        Effect::Command("disconnect", _)
+    ));
+    assert!(matches!(
+        s.event("resume:Home:1", "", Some(&s.profile)),
+        Effect::None
+    ));
+    s.active = false;
+    assert!(matches!(
+        s.event("resume:Home:1", "", None),
+        Effect::Command("cancel_switch", _)
+    ));
+    assert!(
+        matches!(s.event("resume:Home:1","",Some(&s.profile)),Effect::Command("start",name) if name == "Home:1")
+    );
+    s.switching = false;
+    assert!(matches!(
+        s.event("resume:Home:1", "", Some(&s.profile)),
+        Effect::None
+    ));
+}
+
+#[test]
+fn editor_retains_only_profile_fields_and_separates_preferences() {
+    let mut s = state(json!({}));
+    s.profiles = vec!["Profile 1".into(), "Profile 3".into()];
+    let draft = s.open("", &s.profile);
+    assert_eq!(draft.name, "Profile 2");
+    assert!(draft.dirty);
+    s.restore(draft);
+    s.route = "editor".into();
+    assert!(s.change(&json!({"show_advanced_settings": true})).is_none());
+    let next = s
+        .change(&json!({"SSL_CERT_DIR":"content://certs","HOME_PASSWORD":"x"}))
+        .unwrap();
+    s.restore(next);
+    s.init().unwrap();
+    assert_eq!(s.profile.uri_setting["SSL_CERT_DIR"], "content://certs");
+    assert_eq!(s.profile.string("HOME_PASSWORD"), "x");
+}

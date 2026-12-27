@@ -4,15 +4,15 @@ import android.net.LinkProperties
 import android.net.Network
 import android.os.SystemClock
 import kittoku.osc.io.NativeClient
+import kittoku.osc.io.ExitPlatform
+import kittoku.osc.io.https
 import java.net.Inet4Address
 import java.net.Inet6Address
-import java.net.Proxy
-import java.net.URL
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicReference
-import javax.net.ssl.HttpsURLConnection
 import kotlin.concurrent.thread
 
-/** One instance per established TUN. The public IP and counters stay in memory. */
+/** Only the Android Network can bind both DNS and HTTPS to this VPN. */
 internal class LiveConnection {
     companion object {
         val current = AtomicReference<LiveConnection?>()
@@ -20,78 +20,35 @@ internal class LiveConnection {
 
     private val started = SystemClock.elapsedRealtime()
     val elapsedMs get() = SystemClock.elapsedRealtime() - started
-    @Volatile private var exit: ExitLookup? = null
+    @Volatile private var exit: Binding? = null
 
-    // Called serially by NetworkObserver only for the VPN with our assigned addresses.
+    private fun families(items: List<InetAddress>) =
+        (if (items.any { it is Inet4Address }) 1 else 0) or (if (items.any { it is Inet6Address }) 2 else 0)
+
     fun bind(network: Network, properties: LinkProperties) {
-        val defaults = properties.routes.filter { it.isDefaultRoute }.map { it.destination.address }
-        val addresses = properties.linkAddresses.map { it.address }
-        val ipv6 = when {
-            defaults.any { it is Inet4Address } && addresses.any { it is Inet4Address } -> false
-            defaults.any { it is Inet6Address } && addresses.any { it is Inet6Address } -> true
-            else -> {
-                exit = null
-                return
-            }
-        }
-        val previous = exit
-        if (previous?.network != network || previous.ipv6 != ipv6) exit = ExitLookup(network, ipv6)
+        val previous = exit?.takeIf { it.network == network }?.id ?: 0L
+        val id = NativeClient.bindExit(previous, families(properties.linkAddresses.map { it.address }),
+            families(properties.routes.filter { it.isDefaultRoute }.map { it.destination.address }))
+        exit = if (id == 0L) null else Binding(network, id)
     }
 
     fun lost(network: Network) {
-        if (exit?.network == network) exit = null
+        if (exit?.network == network) close()
     }
 
-    fun publicIp(): String = exit?.value() ?: "—"
-}
+    fun close() {
+        exit?.let { NativeClient.bindExit(it.id, 0, 0) }
+        exit = null
+    }
 
-private class ExitLookup(val network: Network, val ipv6: Boolean) {
-    @Volatile private var address: String? = null
-    @Volatile private var retryAt = 0L
-    private var attempts = 0
+    fun publicIp(): String = exit?.let { NativeClient.exitValue(it, it.id, SystemClock.elapsedRealtime()) } ?: "—"
 
-    // Only the visible Home screen calls this on the main thread. A late
-    // response belongs only to this Network and can't overwrite a new session.
-    fun value(): String {
-        val next = retryAt
-        address?.let { return it }
-        if (next == Long.MAX_VALUE) return "…"
-        if (attempts < 2 && SystemClock.elapsedRealtime() >= next) {
-            attempts++
-            retryAt = Long.MAX_VALUE
+    private class Binding(val network: Network, val id: Long) : ExitPlatform {
+        override fun fetch(url: String, limit: Int) {
             thread(name = "VPN-exit", isDaemon = true) {
-                address = try { fetch() } catch (_: Exception) { null }
-                retryAt = SystemClock.elapsedRealtime() + 30_000
+                val bytes = try { https(url, network, "", limit) } catch (_: Exception) { null }
+                NativeClient.finishExit(id, SystemClock.elapsedRealtime(), bytes)
             }
-            return "…"
-        }
-        return "—"
-    }
-
-    private fun fetch(): String? {
-        val url = URL(if (ipv6) "https://api6.ipify.org/" else "https://api.ipify.org/")
-        // Both DNS and HTTPS must use the observed VPN, including on teardown.
-        // Never retry on the phone's default network or follow a redirect.
-        val conn = network.openConnection(url, Proxy.NO_PROXY) as HttpsURLConnection
-        try {
-            conn.instanceFollowRedirects = false
-            conn.useCaches = false
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
-            if (conn.responseCode != 200) return null
-            val buf = ByteArray(65)
-            var used = 0
-            conn.inputStream.use { input ->
-                while (used < buf.size) {
-                    val n = input.read(buf, used, buf.size - used)
-                    if (n < 0) return NativeClient.publicIp(buf.copyOf(used))
-                    if (n == 0) return null
-                    used += n
-                }
-            }
-            return null
-        } finally {
-            conn.disconnect()
         }
     }
 }

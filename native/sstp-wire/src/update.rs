@@ -11,7 +11,7 @@ struct Release {
     html_url: String,
 }
 
-fn version(s: &str) -> Option<[u32; 3]> {
+pub(super) fn version(s: &str) -> Option<[u32; 3]> {
     let mut numbers = s.split('.').map(|p| {
         if p.is_empty()
             || (p.len() > 1 && p.starts_with('0'))

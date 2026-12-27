@@ -26,6 +26,14 @@
 -keep class kittoku.osc.io.NativeClient { native <methods>; }
 # JNI uses the callback interface and the concrete adapter's JVM method names.
 -keep interface kittoku.osc.io.NativePlatform { *; }
+-keep interface kittoku.osc.io.UpdatePlatform { *; }
+-keep interface kittoku.osc.io.ExitPlatform { *; }
+-keepclassmembers class * implements kittoku.osc.io.ExitPlatform {
+    public <methods>;
+}
+-keepclassmembers class * implements kittoku.osc.io.UpdatePlatform {
+    public <methods>;
+}
 -keepclassmembers class * implements kittoku.osc.io.NativePlatform {
     public <methods>;
 }

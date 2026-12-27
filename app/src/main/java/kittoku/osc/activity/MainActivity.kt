@@ -23,7 +23,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnLayout
@@ -35,12 +34,9 @@ import kittoku.osc.control.LiveConnection
 import kittoku.osc.io.NativeClient
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.appPreferences
-import kittoku.osc.preference.defaults
-import kittoku.osc.preference.ProfileDraft
 import kittoku.osc.preference.ProfileStore
 import kittoku.osc.preference.CURRENT_PROFILE
 import kittoku.osc.update.Updates
-import kittoku.osc.preference.deserializeProfile
 import kittoku.osc.preference.getInstalledAppInfos
 import kittoku.osc.service.ACTION_VPN_CONNECT
 import kittoku.osc.service.ACTION_VPN_DISCONNECT
@@ -62,7 +58,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     SharedPreferences.OnSharedPreferenceChangeListener {
     private val prefs by lazy { appPreferences(this) }
     private val profiles by lazy { ProfileStore(prefs) }
-    private var draft: ProfileDraft? = null
+    // Opaque native editor snapshot, retained on rotation but never saved in a Bundle.
+    private var draft: ByteArray? = null
     private var nextProfile: String? = null
     private var switching = false
     private var permissionPending = false
@@ -82,31 +79,20 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         if (started && !isFinishing && !isDestroyed) event("render")
     }
 
-    // Update just the visible labels. Never redraw a profile list, move focus
-    // or write preferences on the one-second timer.
+    private external fun nativeTick(content: ScrollView, elapsedMs: Long, ru: Boolean): Long
+    fun publicIp() = LiveConnection.current.get()?.publicIp() ?: "—"
+
     private val tick = object : Runnable {
         override fun run() {
             if (!started || route != "home" || isFinishing || isDestroyed) return
             val content = scroll ?: return
-            val time = content.findViewWithTag<TextView>("elapsed") ?: return
-            val live = LiveConnection.current.get()
-            val fields = NativeClient.traffic(live?.elapsedMs ?: 0L, Locale.getDefault().language == "ru")
-            fun show(label: TextView, value: String) {
-                if (label.text != value) label.text = value
-            }
-            show(time, fields[0])
-            val tags = arrayOf("rx_rate", "tx_rate", "rx_bytes", "tx_bytes", "total_bytes")
-            tags.forEachIndexed { i, key ->
-                content.findViewWithTag<TextView>(key)?.let { show(it, fields[i + 1]) }
-            }
-            content.findViewWithTag<TextView>("public_ip")?.let { show(it, live?.publicIp() ?: "—") }
-            // Keep the next tick aligned with the tunnel's clock even if a
-            // frame was delayed or Home reopened partway through a second.
-            handler.postDelayed(this, 1000L - (live?.elapsedMs ?: 0L) % 1000L)
+            val delay = nativeTick(content, LiveConnection.current.get()?.elapsedMs ?: 0L,
+                Locale.getDefault().language == "ru")
+            if (delay > 0) handler.postDelayed(this, delay)
         }
     }
 
-    private external fun nativeUi(action: String, value: String, snapshot: ByteArray)
+    private external fun nativeUi(action: String, value: String, snapshot: ByteArray, editor: ByteArray?)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,7 +106,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         route = savedInstanceState?.getString("route") ?: "home"
         SstpVpnService.reconcile(prefs)
         profiles.migrate(getString(R.string.profile))
-        draft = lastNonConfigurationInstance as? ProfileDraft
+        draft = lastNonConfigurationInstance as? ByteArray
         if (draft == null && (route == "editor" || route.startsWith("apps:"))) route = "profiles"
         nextProfile = savedInstanceState?.getString("next")
         permissionPending = savedInstanceState?.getBoolean("permissionPending") == true
@@ -165,6 +151,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     }
 
     override fun onDestroy() {
+        if (!isChangingConfigurations) draft?.fill(0)
         dialog?.dismiss()
         handler.removeCallbacksAndMessages(null)
         appQuery++
@@ -195,13 +182,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         }
     }
 
-    private fun event(action: String, value: String = "") {
-        val editor = draft
+    private fun event(action: String, value: String = "", payload: ByteArray? = draft) {
         val state = JSONObject()
-            .put("prefs", editor?.values ?: JSONObject())
-            .put("original", editor?.original.orEmpty())
-            .put("name", editor?.name.orEmpty())
-            .put("dirty", editor?.dirty == true)
             .put("selected", profiles.selected)
             .put("switching", switching || permissionPending)
             .put("automatic", prefs.getBoolean(Updates.AUTO, true))
@@ -225,7 +207,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
                 R.drawable.ui_profiles, R.drawable.ui_chevron, R.drawable.ui_back)))
         if (route.startsWith("apps:")) state.put("apps", appList)
         val bytes = state.toString().toByteArray()
-        try { nativeUi(action, value, bytes) } finally { bytes.fill(0) }
+        try { nativeUi(action, value, bytes, payload) } finally { bytes.fill(0) }
     }
 
     override fun onClick(view: View) = event(view.tag as String)
@@ -258,20 +240,26 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
 
     fun saved(key: String): ByteArray? = prefs.getString(key, null)?.toByteArray()
 
-    fun commit(data: ByteArray) {
-        val patch = try { JSONObject(String(data, Charsets.UTF_8)) } finally { data.fill(0) }
-        if (patch.keys().asSequence().all(defaults::has)) {
-            draft?.update(patch)
-        } else {
-            profiles.apply(patch)
-            if (patch.has(CURRENT_PROFILE) && Build.VERSION.SDK_INT >= 26) {
-                TileService.requestListeningState(this, ComponentName(this, SstpTileService::class.java))
-            }
+    fun editor(snapshot: ByteArray, open: Boolean) {
+        draft?.fill(0)
+        draft = snapshot
+        if (open) {
+            route = "editor"
+            scroll = null
         }
         refresh()
     }
 
-    fun install(root: View, content: ScrollView, page: String) {
+    fun commit(data: ByteArray) {
+        val patch = try { JSONObject(String(data, Charsets.UTF_8)) } finally { data.fill(0) }
+        profiles.apply(patch)
+        if (patch.has(CURRENT_PROFILE) && Build.VERSION.SDK_INT >= 26) {
+            TileService.requestListeningState(this, ComponentName(this, SstpTileService::class.java))
+        }
+        refresh()
+    }
+
+    fun install(root: View, content: ScrollView, page: String, background: Boolean) {
         val y = if (page == route) scroll?.scrollY ?: initialY else 0
         initialY = 0
         route = page
@@ -286,11 +274,10 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
         if (y > 0) content.doOnLayout { content.scrollTo(0, y) }
-        if (page.startsWith("apps:")) queryApps()
+        if (page.startsWith("apps:")) queryApps(background)
     }
 
-    private fun queryApps() {
-        val background = draft?.values?.optBoolean(OscPrefKey.ROUTE_DO_SHOW_BACKGROUND_APPS, false) ?: false
+    private fun queryApps(background: Boolean) {
         if (backgroundApps == background) return
         backgroundApps = background
         appList = null
@@ -314,14 +301,6 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         }
     }
 
-    private fun openEditor(original: String, values: JSONObject) {
-        val name = original.ifEmpty { profiles.nextName(getString(R.string.profile)) }
-        draft = ProfileDraft(original, name, values)
-        route = "editor"
-        scroll = null
-        refresh()
-    }
-
     fun command(operation: String, arg: String) {
         try {
             when (operation) {
@@ -334,19 +313,19 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
                     } else connectSelected()
                 }
                 "disconnect" -> startService(Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_DISCONNECT))
+                "start", "cancel_switch" -> {
+                    switching = false
+                    nextProfile = null
+                    refresh()
+                    if (operation == "cancel_switch") return toast(R.string.invalid_profile)
+                    val intent = Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_CONNECT)
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+                }
                 "tile" -> requestVpnTile()
                 "url" -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(arg)))
                 "message" -> Toast.makeText(this, arg, Toast.LENGTH_LONG).show()
-                "new" -> openEditor("", JSONObject(defaults.toString()))
-                "edit" -> {
-                    val values = profiles.load(arg) ?: return toast(R.string.invalid_profile)
-                    openEditor(arg, values)
-                }
-                "name" -> {
-                    draft?.apply { name = arg; dirty = true }
-                    refresh()
-                }
                 "close_editor" -> {
+                    draft?.fill(0)
                     draft = null
                     route = "profiles"
                     scroll = null
@@ -378,23 +357,14 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
 
     private fun connectSelected() {
         switching = true
-        if (prefs.getBoolean(OscPrefKey.ROOT_STATE, false)) {
-            startService(Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_DISCONNECT))
-            refresh()
-        }
+        event("granted")
+        refresh()
         resumeSwitch()
     }
 
     // The previous service must fully release its TUN before a second start.
     private fun resumeSwitch() {
-        if (!started || !switching || prefs.getBoolean(OscPrefKey.ROOT_STATE, false)) return
-        switching = false
-        val name = nextProfile ?: return
-        nextProfile = null
-        if (profiles.load(name) == null) return toast(R.string.invalid_profile)
-        profiles.apply(JSONObject().put(CURRENT_PROFILE, name))
-        val intent = Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_CONNECT)
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+        if (started && switching) event("resume:" + nextProfile.orEmpty())
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -416,12 +386,12 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         try {
             when (requestCode) {
                 IMPORT -> {
-                    val profile = contentResolver.openInputStream(uri)?.use { deserializeProfile(it.readBytes()) }
-                    if (profile == null) return toast(R.string.invalid_profile)
-                    openEditor("", profile.getJSONObject("values"))
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: return toast(R.string.invalid_profile)
+                    try { event("import_result", payload = bytes) } finally { bytes.fill(0) }
                 }
                 EXPORT -> {
-                    val bytes = draft?.export() ?: return toast(R.string.document_error)
+                    val bytes = draft?.let(NativeClient::exportDraft) ?: return toast(R.string.document_error)
                     try {
                         checkNotNull(contentResolver.openOutputStream(uri)).use { it.write(bytes) }
                     } finally {
@@ -434,8 +404,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
                     val flags = if (requestCode == CERTS) read else read or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     contentResolver.takePersistableUriPermission(uri, flags)
                     val key = if (requestCode == CERTS) OscPrefKey.SSL_CERT_DIR else OscPrefKey.LOG_DIR
-                    draft?.update(JSONObject().put(key, uri.toString()))
-                    refresh()
+                    event("folder_result:$key", uri.toString())
                 }
             }
         } catch (_: Exception) {

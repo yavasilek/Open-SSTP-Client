@@ -3,10 +3,12 @@ mod channel;
 mod config;
 mod crypto;
 mod driver;
+mod exit;
 mod ppp;
 mod profile;
 mod session;
 mod status;
+mod storage;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -17,6 +19,7 @@ mod transport;
 mod tunnel;
 mod ui;
 mod update;
+mod updater;
 mod wire;
 
 type Result<T> = std::result::Result<T, &'static str>;

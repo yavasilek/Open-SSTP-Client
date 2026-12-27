@@ -37,13 +37,20 @@ identity and handshake signatures. Custom SNI never changes the identity to veri
 The build script uses the NDK compiler and archiver for ring on each ABI.
 The rcgen dependency generates ephemeral certificates for host tests only.
 
-Keep the methods of `NativePlatform` in
+Keep the methods of `NativePlatform`, `UpdatePlatform` and `ExitPlatform` in
 `app/src/main/java/kittoku/osc/io/NativeClient.kt` in sync with
 `native/sstp-wire/src/android.rs`. The release rules preserve those methods.
 
 The settings allowlist and defaults are in `native/sstp-wire/src/profile.rs`.
 Android stores numeric fields as strings. Exported profiles keep the five
-typed maps used by earlier versions. Never commit a real exported profile.
+typed maps used by earlier versions. `storage.rs` computes a single preference
+patch for migration, saving, deleting or selecting a profile. Keep editor drafts
+in memory across configuration changes and out of saved instance state. Never
+commit a real exported profile.
+
+The exit address probe in `exit.rs` is scoped to a VPN network generation.
+Use the Android Network for both DNS and HTTPS. Never fall back to the default
+network if a probe fails. Ignore replies for a previous connection.
 
 ### Android UI
 
@@ -74,8 +81,11 @@ can verify an update even when GitHub release attachments are unavailable.
 
 Publish the tag as the latest stable GitHub release. The Rust update planner
 uses this fork's GitHub repository ID and the repository name from the release
-URL. It ignores release notes and arbitrary attachment URLs. Android checks the
-archive, package ID, version code, version name and signing certificates.
+URL. It ignores release notes and arbitrary attachment URLs. Android provides
+HTTPS and PackageManager metadata. In `updater.rs`, Rust checks the SHA-256
+digest, package ID, version code, version name and complete signer set before
+moving the download into the cache. The system installer enforces Android's
+installation policy.
 
 When a stable release is published, the **Attach Android release assets**
 workflow checks both tagged APKs against the SHA-256 manifest and attaches

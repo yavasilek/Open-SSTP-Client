@@ -8,7 +8,6 @@ internal object OscPrefKey {
     const val LOG_DIR = "LOG_DIR"
     const val LOG_DO_SAVE_LOG = "LOG_DO_SAVE_LOG"
     const val ROOT_STATE = "ROOT_STATE"
-    const val ROUTE_DO_SHOW_BACKGROUND_APPS = "ROUTE_DO_SHOW_BACKGROUND_APPS"
     const val SSL_CERT_DIR = "SSL_CERT_DIR"
 }
 

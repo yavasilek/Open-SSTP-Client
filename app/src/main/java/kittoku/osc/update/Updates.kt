@@ -18,7 +18,8 @@ import kittoku.osc.R
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.appPreferences
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
+import kittoku.osc.io.NativeClient
+import org.json.JSONObject
 
 internal object Updates {
     const val AUTO = "AUTO_UPDATE"
@@ -31,19 +32,26 @@ internal object Updates {
     private const val HASH = "UPDATE_SHA256"
     private const val VERSION = "UPDATE_VERSION"
     private const val BUILD = "UPDATE_FROM_BUILD"
-    private val day = TimeUnit.DAYS.toMillis(1)
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private val versionPattern = Regex("[0-9]+\\.[0-9]+\\.[0-9]+")
     private var checking = false // main thread only
 
-    fun ready(context: Context): String {
+    private fun policy(context: Context): JSONObject {
+        if (!NativeClient.available) return JSONObject()
         val prefs = appPreferences(context)
-        if (prefs.getInt(BUILD, -1) != BuildConfig.VERSION_CODE) return ""
-        val version = prefs.getString(VERSION, "").orEmpty()
-        return if (versionPattern.matches(version) && ReleaseFiles.apk(context, version).isFile)
-            version else ""
+        val data = JSONObject().put("installed", BuildConfig.VERSION_NAME)
+            .put("version", prefs.getString(VERSION, ""))
+            .put("from", prefs.getInt(BUILD, -1)).put("build", BuildConfig.VERSION_CODE)
+            .put("enabled", prefs.getBoolean(AUTO, true)).put("unattended", prefs.getBoolean(INSTALL, false))
+            .put("vpn", prefs.getBoolean(OscPrefKey.ROOT_STATE, false)).put("sdk", Build.VERSION.SDK_INT)
+            .put("last", prefs.getLong(LAST, 0)).put("now", System.currentTimeMillis())
+            .put("directory", ReleaseFiles.directory(context).absolutePath)
+        return NativeClient.updatePolicy(data.toString().toByteArray())?.let { JSONObject(String(it)) } ?: JSONObject()
     }
+
+    fun ready(context: Context): String = policy(context).optString("ready", "")
+
+    fun canSubmit(context: Context) = policy(context).optBoolean("submit", false) && allowed(context)
 
     private fun clear(context: Context, status: String) {
         appPreferences(context).edit().remove(VERSION).remove(HASH).remove(BUILD)
@@ -53,9 +61,11 @@ internal object Updates {
 
     fun schedule(context: Context) {
         val prefs = appPreferences(context)
-        if (prefs.contains(VERSION) && ready(context).isEmpty()) clear(context, "")
+        val plan = policy(context)
+        val period = plan.optLong("period", 0)
+        if (prefs.contains(VERSION) && plan.optString("ready", "").isEmpty()) clear(context, "")
         val scheduler = context.getSystemService(JobScheduler::class.java)
-        if (!prefs.getBoolean(AUTO, true)) {
+        if (period == 0L) {
             scheduler.cancel(JOB)
             return
         }
@@ -63,10 +73,9 @@ internal object Updates {
             val service = ComponentName(context, UpdateJob::class.java)
             scheduler.schedule(JobInfo.Builder(JOB, service)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPersisted(true).setPeriodic(day).build())
+                .setPersisted(true).setPeriodic(period).build())
         }
-        val elapsed = System.currentTimeMillis() - prefs.getLong(LAST, 0)
-        if (elapsed !in 0 until day) check(context, automatic = true)
+        if (plan.optBoolean("due", false)) check(context, automatic = true)
     }
 
     fun automatic(context: Context, on: Boolean) {
@@ -105,7 +114,7 @@ internal object Updates {
     fun check(context: Context, automatic: Boolean = false, finished: (() -> Unit)? = null) {
         val app = context.applicationContext
         val prefs = appPreferences(app)
-        if (checking || (automatic && !prefs.getBoolean(AUTO, true))) {
+        if (!NativeClient.available || checking || (automatic && !prefs.getBoolean(AUTO, true))) {
             main.post { finished?.invoke() }
             return
         }
@@ -113,35 +122,21 @@ internal object Updates {
         prefs.edit().putString(STATUS, "checking").putLong(LAST, System.currentTimeMillis()).apply()
         worker.execute {
             try {
-                val plan = ReleaseFiles.latest()
-                if (automatic && !prefs.getBoolean(AUTO, true)) {
-                    status(app, "")
-                    return@execute
+                val result = ReleaseFiles(app, automatic).run(ready(app), prefs.getString(HASH, "").orEmpty())
+                val state = result.getString("status")
+                when (state) {
+                    "current", "invalid" -> clear(app, state)
+                    "ready" -> {
+                        val version = result.getString("version")
+                        prefs.edit().putString(VERSION, version).putString(HASH, result.getString("hash"))
+                            .putInt(BUILD, BuildConfig.VERSION_CODE).putString(STATUS, state).apply()
+                        if (automatic && !prefs.getBoolean(AUTO, true)) return@execute
+                        if (Build.VERSION.SDK_INT >= 31 && canSubmit(app) &&
+                            UpdateInstaller.submit(app, ReleaseFiles.apk(app, version))) return@execute
+                        UpdateInstaller.notifyReady(app)
+                    }
+                    else -> status(app, state)
                 }
-                if (plan == null) {
-                    clear(app, "current")
-                    return@execute
-                }
-                val version = plan.getString("version")
-                val file = ReleaseFiles.apk(app, version)
-                status(app, "downloading")
-                if (ready(app) == version) {
-                    ReleaseFiles.verify(app, file, version, prefs.getString(HASH, "").orEmpty())
-                } else {
-                    val sha = ReleaseFiles.fetch(app, plan)
-                    prefs.edit().putString(VERSION, version).putString(HASH, sha)
-                        .putInt(BUILD, BuildConfig.VERSION_CODE).apply()
-                    file.parentFile?.listFiles()?.filter { it != file }?.forEach { it.delete() }
-                }
-                status(app, "ready")
-                if (automatic && !prefs.getBoolean(AUTO, true)) return@execute
-                if (Build.VERSION.SDK_INT >= 31 && allowed(app) &&
-                    prefs.getBoolean(AUTO, true) && prefs.getBoolean(INSTALL, false) &&
-                    !prefs.getBoolean(OscPrefKey.ROOT_STATE, false) &&
-                    UpdateInstaller.submit(app, file)) return@execute
-                UpdateInstaller.notifyReady(app)
-            } catch (_: InvalidUpdate) {
-                clear(app, "invalid")
             } catch (_: Exception) {
                 status(app, "failed")
             } finally {
@@ -162,7 +157,11 @@ internal object Updates {
         worker.execute {
             try {
                 val file = ReleaseFiles.apk(app, version)
-                ReleaseFiles.verify(app, file, version, prefs.getString(HASH, "").orEmpty())
+                val result = ReleaseFiles(app, false).run(version, prefs.getString(HASH, "").orEmpty(), true)
+                if (result.getString("status") != "verified") {
+                    clear(app, "invalid")
+                    return@execute
+                }
                 val uri = FileProvider.getUriForFile(app, app.packageName + ".updates", file)
                 main.post {
                     if (!activity.isDestroyed && !activity.isFinishing && version == ready(app) &&

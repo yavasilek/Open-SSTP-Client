@@ -94,6 +94,7 @@ internal class NetworkObserver(
     internal fun close() {
         closed = true
         LiveConnection.current.compareAndSet(live, null)
+        live.close()
         prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false)
             .remove(OscPrefKey.HOME_STATUS).apply()
         try {
