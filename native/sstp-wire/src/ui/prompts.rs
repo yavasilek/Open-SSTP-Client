@@ -1,49 +1,7 @@
-use super::{fields::Kind, model::Dialog, views::MENU_ID, Local, Ui, V};
+use super::{fields::Kind, model::Dialog, Local, Ui, V};
 use jni::{errors::Result, objects::JObject};
 
 impl<'j> Ui<'_, 'j> {
-    pub(super) fn menu(&mut self) -> Result<()> {
-        let anchor = self
-            .env
-            .call_method(
-                &self.activity,
-                "findViewById",
-                "(I)Landroid/view/View;",
-                &[V::Int(MENU_ID)],
-            )?
-            .l()?;
-        let popup = self.env.new_object(
-            "android/widget/PopupMenu",
-            "(Landroid/content/Context;Landroid/view/View;)V",
-            &[V::Object(&self.activity), V::Object(&anchor)],
-        )?;
-        let menu = self
-            .env
-            .call_method(&popup, "getMenu", "()Landroid/view/Menu;", &[])?
-            .l()?;
-        for (index, (_, title)) in self.state.menu().iter().enumerate() {
-            let title = self.string(title)?;
-            self.call(
-                &menu,
-                "add",
-                "(IIILjava/lang/CharSequence;)Landroid/view/MenuItem;",
-                &[
-                    V::Int(0),
-                    V::Int(index as i32),
-                    V::Int(index as i32),
-                    V::Object(&title),
-                ],
-            )?;
-        }
-        self.env.call_method(
-            &popup,
-            "setOnMenuItemClickListener",
-            "(Landroid/widget/PopupMenu$OnMenuItemClickListener;)V",
-            &[V::Object(&self.activity)],
-        )?;
-        self.call(&popup, "show", "()V", &[])
-    }
-
     fn editor(
         &mut self,
         builder: &JObject,

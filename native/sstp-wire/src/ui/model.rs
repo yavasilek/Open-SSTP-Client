@@ -23,6 +23,15 @@ pub struct State {
     pub status: String,
     pub advanced: bool,
     pub profiles: Vec<String>,
+    pub selected: String,
+    pub original: String,
+    pub name: String,
+    pub dirty: bool,
+    pub switching: bool,
+    pub automatic: bool,
+    pub unattended: bool,
+    pub update: String,
+    pub ready: String,
     pub apps: Option<Vec<(String, String)>>,
     pub icons: Vec<i32>,
     pub prefs: Value,
@@ -78,7 +87,7 @@ pub enum Effect {
     Store(Value),
     Prompt(Dialog),
     Command(&'static str, String),
-    Menu,
+    Finish(Value),
     Message(String),
     None,
 }
@@ -115,25 +124,13 @@ impl State {
             ("profiles", self.tr("Profiles", "Профили")),
         ]
     }
-    pub fn menu(&self) -> Vec<(&'static str, &'static str)> {
-        let mut items = vec![
-            ("save", self.tr("Save profile", "Сохранить профиль")),
-            ("profiles", self.tr("Load profile", "Загрузить профиль")),
-            ("import", self.tr("Import profile", "Импорт профиля")),
-            ("export", self.tr("Export profile", "Экспорт профиля")),
-            ("reset", self.tr("Restore defaults", "Сбросить настройки")),
-        ];
-        if self.sdk >= 24 {
-            items.insert(0, ("tile", self.tr("Add VPN tile", "Добавить плитку VPN")));
-        }
-        items
-    }
-
     pub fn connected(&self) -> bool {
         self.active && self.established
     }
     pub fn headline(&self) -> &'static str {
-        if self.connected() {
+        if self.switching {
+            self.tr("Switching…", "Переключение…")
+        } else if self.connected() {
             self.tr("Connected", "Подключено")
         } else if self.active {
             self.tr("Connecting…", "Подключение…")
@@ -212,8 +209,15 @@ impl State {
         }
         let tr = |en, ru| self.tr(en, ru);
         match route {
-            "settings" => {
-                let mut cards = Vec::new();
+            "editor" => {
+                let mut identity = vec![Row::new(
+                    "rename",
+                    tr("Profile name", "Имя профиля"),
+                    &self.name,
+                    Control::Open,
+                )];
+                identity.extend(self.rows(fields::HOME));
+                let mut cards = vec![Card(tr("VPN profile", "Профиль VPN"), identity)];
                 let sections = |items: &[fields::Section]| {
                     items
                         .iter()
@@ -233,8 +237,111 @@ impl State {
                 if self.advanced {
                     cards.extend(sections(fields::ADVANCED));
                 }
+                let mut actions = vec![];
+                if !self.original.is_empty() && !self.active && self.original != self.selected {
+                    actions.push(Row::link(
+                        "use",
+                        tr(
+                            "Save and use for VPN tile",
+                            "Сохранить и назначить для плитки",
+                        ),
+                    ));
+                }
+                if !self.original.is_empty() {
+                    actions.push(Row::link("copy", tr("Save a copy", "Сохранить копию")));
+                }
+                actions.push(Row::link("export", tr("Export to file", "Экспорт в файл")));
+                actions.push(Row::link(
+                    "reset",
+                    tr(
+                        "Reset connection settings",
+                        "Сбросить параметры подключения",
+                    ),
+                ));
+                if !self.original.is_empty() {
+                    actions.push(Row::new(
+                        "delete",
+                        tr("Delete profile", "Удалить профиль"),
+                        "",
+                        Control::Warning,
+                    ));
+                }
+                cards.push(Card(tr("Manage profile", "Управление профилем"), actions));
+                cards
+            }
+            "settings" => {
+                let mut cards = vec![];
+                if self.sdk >= 24 {
+                    let note = if self.selected.is_empty() {
+                        tr(
+                            "Uses the last selected profile",
+                            "Для последнего выбранного профиля",
+                        )
+                    } else {
+                        &self.selected
+                    };
+                    cards.push(Card(
+                        tr("Quick Settings", "Шторка Android"),
+                        vec![Row::new(
+                            "tile",
+                            tr("Add VPN tile", "Добавить плитку VPN"),
+                            note,
+                            Control::Open,
+                        )],
+                    ));
+                }
+                let mut updates = vec![Row::new(
+                    "automatic",
+                    tr("Automatic updates", "Автообновление"),
+                    tr(
+                        "Check GitHub daily and download verified updates",
+                        "Ежедневно проверять GitHub и скачивать проверенные обновления",
+                    ),
+                    Control::Switch(self.automatic),
+                )];
+                if self.sdk >= 31 && self.automatic {
+                    updates.push(Row::new(
+                        "unattended",
+                        tr("Install automatically", "Устанавливать автоматически"),
+                        tr(
+                            "When VPN is off and Android permits",
+                            "Когда VPN отключён и Android разрешает установку",
+                        ),
+                        Control::Switch(self.unattended),
+                    ));
+                }
+                if !self.ready.is_empty() {
+                    updates.push(Row::new(
+                        "install_update",
+                        tr("Install update", "Установить обновление"),
+                        &self.ready,
+                        Control::Open,
+                    ));
+                }
+                let status = match self.update.as_str() {
+                    "checking" => tr("Checking GitHub…", "Проверяем GitHub…"),
+                    "downloading" => tr("Downloading and verifying…", "Скачиваем и проверяем…"),
+                    "current" => tr("Up to date", "Установлена последняя версия"),
+                    "failed" => tr(
+                        "Check failed. Try again later.",
+                        "Не удалось проверить обновление. Повторите позже.",
+                    ),
+                    "invalid" => tr(
+                        "Verification failed. Installation blocked.",
+                        "Проверка APK не пройдена. Установка заблокирована.",
+                    ),
+                    "ready" => tr("Update downloaded", "Обновление загружено"),
+                    _ => tr("Stable releases only", "Только стабильные версии"),
+                };
+                updates.push(Row::new(
+                    "check_update",
+                    tr("Check for updates", "Проверить обновления"),
+                    status,
+                    Control::Open,
+                ));
+                cards.push(Card(tr("Updates", "Обновления"), updates));
                 cards.push(Card(
-                    "",
+                    tr("About", "О приложении"),
                     vec![Row::new(
                         "project",
                         tr("Project on GitHub", "Проект на GitHub"),
@@ -242,65 +349,71 @@ impl State {
                         Control::Open,
                     )],
                 ));
-                cards
-            }
-            "profiles" => {
-                let mut cards = vec![Card(
-                    tr("Current configuration", "Текущие настройки"),
-                    vec![
-                        Row::link("save", tr("Save profile", "Сохранить профиль")),
-                        Row::link("import", tr("Import from file", "Импорт из файла")),
-                        Row::link("export", tr("Export to file", "Экспорт в файл")),
-                    ],
-                )];
-                let mut profiles: Vec<Row> = self
-                    .profiles
-                    .iter()
-                    .map(|n| Row::link(&format!("profile:{n}"), n))
-                    .collect();
-                if profiles.is_empty() {
-                    profiles.push(Row::new(
-                        "",
-                        tr("No saved profiles", "Нет сохранённых профилей"),
-                        "",
-                        Control::Note,
-                    ));
-                }
-                cards.push(Card(tr("Saved profiles", "Сохранённые профили"), profiles));
-                cards.push(Card(
-                    "",
-                    vec![Row::new(
-                        "reset",
-                        tr("Restore defaults", "Сбросить настройки"),
-                        "",
-                        Control::Warning,
-                    )],
-                ));
-                cards
-            }
-            _ => {
-                let mut cards = Vec::new();
-                if !self.status.is_empty() && !self.connected() {
-                    cards.push(Card(
-                        tr("Connection status", "Состояние подключения"),
-                        vec![Row::new("", &self.status, "", Control::Warning)],
-                    ));
-                }
-                cards.push(Card(
-                    tr("VPN server", "VPN-сервер"),
-                    self.rows(fields::HOME),
-                ));
                 if self.connected() && !self.status.is_empty() {
                     cards.push(Card(
                         tr("Connection details", "Параметры подключения"),
                         vec![Row::new("", &self.status, "", Control::Note)],
                     ));
                 }
-                let mut quick = vec![Row::link("import", tr("Import profile", "Импорт профиля"))];
-                if self.sdk >= 24 {
-                    quick.push(Row::link("tile", tr("Add VPN tile", "Добавить плитку VPN")));
+                cards
+            }
+            "profiles" => {
+                let mut cards = vec![Card(
+                    "",
+                    vec![
+                        Row::link("new", tr("New profile", "Создать профиль")),
+                        Row::link("import", tr("Import from file", "Импорт из файла")),
+                    ],
+                )];
+                if !self.profiles.is_empty() {
+                    let rows = self
+                        .profiles
+                        .iter()
+                        .map(|n| {
+                            let hint = if self.active && *n == self.selected {
+                                self.headline()
+                            } else if *n == self.selected && self.sdk >= 24 {
+                                tr("VPN tile", "Для плитки VPN")
+                            } else {
+                                ""
+                            };
+                            Row::new(&format!("profile:{n}"), n, hint, Control::Open)
+                        })
+                        .collect();
+                    cards.push(Card(tr("Edit profiles", "Редактирование профилей"), rows));
                 }
-                cards.push(Card(tr("Quick actions", "Быстрые действия"), quick));
+                cards
+            }
+            _ => {
+                let mut cards = vec![];
+                if !self.profiles.is_empty() {
+                    let rows = self
+                        .profiles
+                        .iter()
+                        .map(|name| {
+                            let on = self.active && *name == self.selected;
+                            let mut row =
+                                Row::new(&format!("power:{name}"), name, "", Control::Switch(on));
+                            row.enabled = !self.switching;
+                            row
+                        })
+                        .collect();
+                    cards.push(Card(tr("VPN profiles", "Профили VPN"), rows));
+                } else {
+                    cards.push(Card(
+                        "",
+                        vec![Row::link(
+                            "profiles",
+                            tr("Go to profiles", "Перейти к профилям"),
+                        )],
+                    ));
+                }
+                if !self.status.is_empty() && !self.connected() && !self.switching {
+                    cards.push(Card(
+                        tr("Connection status", "Состояние подключения"),
+                        vec![Row::new("", &self.status, "", Control::Warning)],
+                    ));
+                }
                 cards
             }
         }
@@ -521,6 +634,34 @@ impl State {
         }
     }
 
+    fn save_profile(&self, name: &str, copy: bool, select: bool) -> Effect {
+        let name = name.trim();
+        let tr = |en, ru| self.tr(en, ru);
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Effect::Message(tr("Enter a profile name", "Укажите имя профиля").into());
+        }
+        if (copy || name != self.original) && self.profiles.iter().any(|n| n == name) {
+            return Effect::Message(tr("Name already in use", "Это имя уже занято").into());
+        }
+        if let Err(e) = self.profile.validate() {
+            return Effect::Message(e.into());
+        }
+        let Ok(data) = serde_json::to_string(&self.profile) else {
+            return Effect::Message(tr("Save failed", "Ошибка сохранения").into());
+        };
+        let mut patch = json!({(format!("{SAVED}{name}")):data});
+        if !copy && !self.original.is_empty() && self.original != name {
+            patch[format!("{SAVED}{}", self.original)] = Value::Null;
+        }
+        if self.selected.is_empty()
+            || (!copy && self.original == self.selected)
+            || (select && !self.active)
+        {
+            patch["CURRENT_PROFILE"] = json!(name);
+        }
+        Effect::Finish(patch)
+    }
+
     pub fn event(&self, action: &str, value: &str, saved: Option<&Profile>) -> Effect {
         let tr = |en, ru| self.tr(en, ru);
         let p = &self.profile;
@@ -531,20 +672,27 @@ impl State {
         match op {
             "render" => Effect::Draw(self.route.clone()),
             "home" | "profiles" | "settings" | "apps" => Effect::Draw(action.into()),
-            "back" if self.route.starts_with("apps:") => Effect::Draw("settings".into()),
+            "back" if self.route.starts_with("apps:") => Effect::Draw("editor".into()),
+            "back" if self.route == "editor" && self.dirty => {
+                let mut d = self.dialog(tr("Discard changes?", "Отменить изменения?"), "discard");
+                d.ok = tr("Discard", "Не сохранять");
+                Effect::Prompt(d)
+            }
+            "discard" | "back" if self.route == "editor" => {
+                Effect::Command("close_editor", String::new())
+            }
             "back" if self.route != "home" => Effect::Draw("home".into()),
             "back" => Effect::Command("finish", String::new()),
-            "menu" => Effect::Menu,
-            "item" => key
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| self.menu().get(i).copied())
-                .map(|(a, _)| self.event(a, "", None))
-                .unwrap_or(Effect::None),
-            "power" if self.active => Effect::Command("disconnect", String::new()),
-            "power" => match p.validate() {
-                Ok(()) => Effect::Command("connect", String::new()),
-                Err(e) => stored("HOME_STATUS", e),
+            "power" if self.switching => Effect::None,
+            "power" if self.active && key == self.selected => {
+                Effect::Command("disconnect", String::new())
+            }
+            "power" => match saved {
+                Some(profile) => match profile.validate() {
+                    Ok(()) => Effect::Command("connect", key.into()),
+                    Err(e) => Effect::Message(e.into()),
+                },
+                None => Effect::Message(tr("Invalid profile", "Некорректный профиль").into()),
             },
             "denied" => stored(
                 "HOME_STATUS",
@@ -560,7 +708,37 @@ impl State {
                 "url",
                 "https://github.com/yavasilek/Open-SSTP-Client".into(),
             ),
+            "automatic" => Effect::Command("automatic", (!self.automatic).to_string()),
+            "unattended" => Effect::Command("unattended", (!self.unattended).to_string()),
+            "check_update" => Effect::Command("check_update", String::new()),
+            "install_update" if self.active => Effect::Message(
+                tr("Disconnect VPN to install", "Для установки отключите VPN").into(),
+            ),
+            "install_update" => Effect::Command("install_update", String::new()),
+            "new" => Effect::Command("new", String::new()),
             "import" => Effect::Command("import", String::new()),
+            "profile" => Effect::Command("edit", key.into()),
+            "rename" | "copy" => {
+                let copy = op == "copy";
+                let mut d = self.dialog(
+                    if copy {
+                        tr("Save a copy", "Сохранить копию")
+                    } else {
+                        tr("Profile name", "Имя профиля")
+                    },
+                    if copy { "save_copy" } else { "name" },
+                );
+                let name = if copy {
+                    format!("{} ({})", self.name, tr("copy", "копия"))
+                } else {
+                    self.name.clone()
+                };
+                d.editor = Some((Kind::Text, name, tr("Profile name", "Имя профиля")));
+                Effect::Prompt(d)
+            }
+            "name" => Effect::Command("name", value.trim().into()),
+            "save_copy" => self.save_profile(value, true, false),
+            "save" | "use" => self.save_profile(&self.name, false, op == "use"),
             "export" => {
                 let mut d = self.dialog(tr("Export profile", "Экспорт профиля"), "export_file");
                 d.message=tr("The JSON file includes the password in plain text. Keep it private.","Пароль будет записан в JSON открытым текстом. Храните файл в безопасном месте.").into();
@@ -569,89 +747,36 @@ impl State {
             }
             "export_file" => Effect::Command(
                 "export",
-                format!(
-                    "{}.json",
-                    if p.host().is_empty() {
-                        "sstp"
-                    } else {
-                        p.host()
-                    }
-                ),
+                format!("{}.json", self.name.replace(['/', '\\'], "_")),
             ),
-            "save" => {
-                let mut d = self.dialog(tr("Save profile", "Сохранить профиль"), "name");
-                d.editor = Some((
-                    Kind::Text,
-                    p.host().into(),
-                    tr("Profile name", "Имя профиля"),
-                ));
-                Effect::Prompt(d)
-            }
-            "name" | "overwrite" => {
-                let name = if op == "overwrite" {
-                    key
-                } else if value.trim().is_empty() {
-                    p.host()
-                } else {
-                    value.trim()
-                };
-                if name.is_empty() {
-                    return Effect::Message(tr("Enter a name", "Укажите имя профиля").into());
-                }
-                if op == "name" && self.profiles.iter().any(|v| v == name) {
-                    let mut d = self.dialog(
-                        tr("Replace profile?", "Заменить профиль?"),
-                        &format!("overwrite:{name}"),
-                    );
-                    d.message = name.into();
-                    d.ok = tr("Replace", "Заменить");
-                    return Effect::Prompt(d);
-                }
-                match serde_json::to_string(p) {
-                    Ok(data) => stored(&format!("{SAVED}{name}"), data),
-                    Err(_) => {
-                        Effect::Message(tr("Save failed", "Не удалось сохранить профиль").into())
-                    }
-                }
-            }
-            "profile" | "load" => {
-                let Some(profile) = saved else {
-                    return Effect::Message(tr("Invalid profile", "Некорректный профиль").into());
-                };
-                if op == "load" {
-                    return Effect::Store(profile.preferences());
-                }
-                let mut d = self.dialog(key, &format!("load:{key}"));
-                d.ok = tr("Load", "Загрузить");
-                d.alternate = Some((tr("Delete", "Удалить"), format!("delete:{key}")));
-                d.message = format!(
-                    "{}  {}\n{}  {}\n{}  {}",
-                    tr("Server", "Сервер"),
-                    profile.host(),
-                    tr("Username", "Логин"),
-                    profile.string("HOME_USERNAME"),
-                    tr("Port", "Порт"),
-                    profile.int("SSL_PORT")
-                );
-                Effect::Prompt(d)
+            "delete" | "remove" if self.active && self.original == self.selected => {
+                Effect::Message(
+                    tr(
+                        "Disconnect this profile first",
+                        "Сначала отключите этот профиль",
+                    )
+                    .into(),
+                )
             }
             "delete" | "reset" => {
                 let mut d = if op == "reset" {
-                    self.dialog(tr("Restore defaults?", "Сбросить настройки?"), "defaults")
-                } else {
-                    self.dialog(
-                        tr("Delete profile?", "Удалить профиль?"),
-                        &format!("remove:{key}"),
+                    let mut d = self.dialog(
+                        tr(
+                            "Reset connection settings?",
+                            "Сбросить параметры подключения?",
+                        ),
+                        "defaults",
+                    );
+                    d.message = tr(
+                        "Server, username and password will be kept.",
+                        "Сервер, логин и пароль сохранятся.",
                     )
-                };
-                d.message = if op == "reset" {
-                    tr(
-                        "Saved profiles will be kept.",
-                        "Сохранённые профили останутся на устройстве.",
-                    )
-                    .into()
+                    .into();
+                    d
                 } else {
-                    key.into()
+                    let mut d = self.dialog(tr("Delete profile?", "Удалить профиль?"), "remove");
+                    d.message = self.original.clone();
+                    d
                 };
                 d.ok = if op == "reset" {
                     tr("Reset", "Сбросить")
@@ -660,8 +785,25 @@ impl State {
                 };
                 Effect::Prompt(d)
             }
-            "remove" => stored(&format!("{SAVED}{key}"), Value::Null),
-            "defaults" => Effect::Store(Profile::default().preferences()),
+            "remove" if !self.original.is_empty() => {
+                let mut patch = json!({(format!("{SAVED}{}",self.original)):null});
+                if self.original == self.selected {
+                    patch["CURRENT_PROFILE"] = json!(self
+                        .profiles
+                        .iter()
+                        .find(|n| **n != self.original)
+                        .cloned()
+                        .unwrap_or_default());
+                }
+                Effect::Finish(patch)
+            }
+            "defaults" => {
+                let mut patch = Profile::default().preferences();
+                for f in fields::HOME {
+                    patch[f.key] = json!(p.string(f.key));
+                }
+                Effect::Store(patch)
+            }
             "search" => {
                 let mut d = self.dialog(tr("Search apps", "Поиск приложений"), "filter");
                 d.editor = Some((

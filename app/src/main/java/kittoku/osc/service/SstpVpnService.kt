@@ -43,6 +43,18 @@ internal const val NOTIFICATION_DISCONNECT_ID = 3
 internal const val NOTIFICATION_CERTIFICATE_ID = 4
 
 internal class SstpVpnService : VpnService() {
+    companion object {
+        // A process kill or APK replacement can skip onDestroy.
+        private var running = false
+        fun reconcile(prefs: SharedPreferences) {
+            if (!running && prefs.getBoolean(OscPrefKey.ROOT_STATE, false)) {
+                prefs.edit().putBoolean(OscPrefKey.ROOT_STATE, false)
+                    .putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false)
+                    .remove(OscPrefKey.HOME_STATUS).apply()
+            }
+        }
+    }
+
     private lateinit var prefs: SharedPreferences
     private lateinit var notificationManager: NotificationManagerCompat
 
@@ -65,6 +77,7 @@ internal class SstpVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         notificationManager = NotificationManagerCompat.from(this)
 
         prefs = appPreferences(this)
@@ -203,6 +216,7 @@ internal class SstpVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        running = false
         cancelNotification(NOTIFICATION_RECONNECT_ID)
         controller?.onServiceDestroyed()
         controller = null

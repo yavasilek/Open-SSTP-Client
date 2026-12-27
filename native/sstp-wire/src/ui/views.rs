@@ -11,7 +11,6 @@ const WRAP: i32 = -2;
 const CENTER: i32 = 17;
 const CENTER_Y: i32 = 16;
 const WHITE: u32 = 0xffffff;
-pub(super) const MENU_ID: i32 = 0x5101;
 
 impl<'j> Ui<'_, 'j> {
     pub(super) fn dp(&self, value: i32) -> i32 {
@@ -181,11 +180,7 @@ impl<'j> Ui<'_, 'j> {
             &[V::Object(&self.activity)],
         )?;
         self.flag(v, "setFocusable", true)?;
-        let tint = self.tint(if key == "power" {
-            0x45ffffff
-        } else {
-            0x24009688
-        })?;
+        let tint = self.tint(0x24009688)?;
         let mask = self.env.new_object(
             "android/graphics/drawable/ColorDrawable",
             "(I)V",
@@ -210,22 +205,6 @@ impl<'j> Ui<'_, 'j> {
         } else {
             "android/widget/Switch"
         })?;
-        if key == "power" {
-            let thumb = self.tint(if on { 0xff84ffe0 } else { 0xffffffff })?;
-            let track = self.tint(if on { 0xff269888 } else { 0xff607e86 })?;
-            self.call(
-                &widget,
-                "setThumbTintList",
-                "(Landroid/content/res/ColorStateList;)V",
-                &[V::Object(&thumb)],
-            )?;
-            self.call(
-                &widget,
-                "setTrackTintList",
-                "(Landroid/content/res/ColorStateList;)V",
-                &[V::Object(&track)],
-            )?;
-        }
         self.flag(&widget, "setChecked", on)?;
         self.flag(&widget, "setClickable", false)?;
         self.flag(&widget, "setFocusable", false)?;
@@ -311,14 +290,18 @@ impl<'j> Ui<'_, 'j> {
         self.pad(&hero, 20, 23)?;
         let labels = self.stack(true)?;
         let title = self.label(self.state.headline(), 23., WHITE, true)?;
-        let host = self.state.profile.host();
-        let subtitle = if host.is_empty() {
-            self.state
-                .tr("Set up a server below", "Укажите сервер ниже")
-                .to_owned()
+        let subtitle = if self.state.profiles.is_empty() {
+            self.state.tr(
+                "Add a profile in Profiles",
+                "Создайте или импортируйте профиль",
+            )
+        } else if self.state.active {
+            &self.state.selected
         } else {
-            format!("{}  ·  {}", host, self.state.profile.int("SSL_PORT"))
+            self.state
+                .tr("Choose a profile below", "Выберите профиль для подключения")
         };
+        let subtitle = subtitle.to_owned();
         let desc = self.label(&subtitle, 14., 0xc2e8e6, false)?;
         self.int(&desc, "setMaxLines", 2)?;
         let badge = self.label("SSTP  /  VPN", 12., 0x8bedd9, true)?;
@@ -329,52 +312,45 @@ impl<'j> Ui<'_, 'j> {
         self.add(&labels, &desc, FILL, WRAP)?;
         self.stretch(&hero, &labels, false)?;
         self.space(&hero, 8, 1)?;
-        self.mark(&hero, "power", self.state.active, false)?;
-        let hint = if self.state.active {
-            self.state.tr("Disconnect VPN", "Отключить VPN")
-        } else {
-            self.state.tr("Connect VPN", "Подключить VPN")
-        };
-        self.chars(
-            &hero,
-            "setContentDescription",
-            &format!("{hint}. {}. {subtitle}", self.state.headline()),
-        )?;
-        self.click(&hero, "power")?;
+        let shield = self.image(0, 0x8bedd9)?;
+        self.add(&hero, &shield, 42, 42)?;
         self.add(content, &hero, FILL, WRAP)
     }
 
-    fn toolbar(&mut self, root: &JObject, apps: bool) -> Result<()> {
+    fn toolbar(&mut self, root: &JObject, route: &str) -> Result<()> {
         let bar = self.stack(false)?;
         self.pad(&bar, 8, 5)?;
-        let emblem = self.image(if apps { 6 } else { 0 }, self.accent())?;
-        self.pad(&emblem, 10, 10)?;
-        if apps {
+        let apps = route.starts_with("apps:");
+        let editor = route == "editor";
+        let back = apps || editor;
+        let icon = self.image(if back { 5 } else { 0 }, self.accent())?;
+        self.pad(&icon, 10, 10)?;
+        if back {
             self.chars(
-                &emblem,
+                &icon,
                 "setContentDescription",
                 self.state.tr("Back", "Назад"),
             )?;
-            self.click(&emblem, "back")?;
+            self.click(&icon, "back")?;
         }
-        self.add(&bar, &emblem, 48, 48)?;
-        let text = if apps {
-            self.state.tr("Apps", "Приложения")
-        } else {
-            "Open SSTP"
+        self.add(&bar, &icon, 48, 48)?;
+        let text = match route {
+            "editor" => self.state.tr("Profile", "Профиль"),
+            "settings" => self.state.tr("Settings", "Настройки"),
+            "profiles" => self.state.tr("Profiles", "Профили"),
+            _ if apps => self.state.tr("Apps", "Приложения"),
+            _ => "Open SSTP",
         };
         let title = self.label(text, 21., self.ink(), true)?;
         self.stretch(&bar, &title, false)?;
-        let more = self.image(5, self.ink())?;
-        self.pad(&more, 12, 12)?;
-        self.int(&more, "setId", MENU_ID)?;
-        self.chars(
-            &more,
-            "setContentDescription",
-            self.state.tr("More options", "Меню"),
-        )?;
-        self.click(&more, "menu")?;
-        self.add(&bar, &more, 48, 48)?;
+        if editor {
+            let save = self.label(self.state.tr("Save", "Сохранить"), 15., self.accent(), true)?;
+            self.pad(&save, 12, 12)?;
+            self.int(&save, "setMinimumHeight", self.dp(48))?;
+            self.int(&save, "setGravity", CENTER)?;
+            self.click(&save, "save")?;
+            self.add(&bar, &save, WRAP, WRAP)?;
+        }
         self.add(root, &bar, FILL, WRAP)
     }
 
@@ -383,7 +359,7 @@ impl<'j> Ui<'_, 'j> {
         self.surface_color(&nav, self.surface())?;
         self.pad(&nav, 8, 6)?;
         for (idx, (name, title)) in self.state.tabs().into_iter().enumerate() {
-            let on = name == route || (name == "settings" && route.starts_with("apps:"));
+            let on = name == route;
             let c = if on { self.accent() } else { self.muted() };
             let tile = self.stack(true)?;
             self.int(&tile, "setGravity", CENTER)?;
@@ -407,7 +383,7 @@ impl<'j> Ui<'_, 'j> {
     pub(super) fn draw(&mut self, route: &str) -> Result<()> {
         let root = self.stack(true)?;
         self.surface_color(&root, self.bg())?;
-        self.toolbar(&root, route.starts_with("apps:"))?;
+        self.toolbar(&root, route)?;
         let scroll = self.widget("android/widget/ScrollView")?;
         let content = self.stack(true)?;
         self.pad(&content, 16, 10)?;
@@ -439,7 +415,9 @@ impl<'j> Ui<'_, 'j> {
         self.space(&content, 1, 12)?;
         self.add(&scroll, &content, FILL, WRAP)?;
         self.stretch(&root, &scroll, true)?;
-        self.navigation(&root, route)?;
+        if route != "editor" && !route.starts_with("apps:") {
+            self.navigation(&root, route)?;
+        }
         let page = self.string(route)?;
         self.env.call_method(
             &self.activity,

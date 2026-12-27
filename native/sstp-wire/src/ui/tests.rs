@@ -18,7 +18,7 @@ fn state(prefs: Value) -> State {
 }
 
 fn store(effect: Effect) -> Value {
-    let Effect::Store(v) = effect else {
+    let (Effect::Store(v) | Effect::Finish(v)) = effect else {
         panic!("expected preference edit")
     };
     v
@@ -47,7 +47,7 @@ fn advanced_visibility_dependencies_and_defaults() {
     assert!(s.profile.flag("SSL_DO_VERIFY") && s.profile.flag("ROUTE_DO_ADD_DEFAULT_ROUTE"));
     assert!(!s.profile.flag("ROUTE_DO_ENABLE_APP_BASED_RULE"));
     assert!(!s
-        .cards("settings")
+        .cards("editor")
         .into_iter()
         .flat_map(|c| c.1)
         .any(|r| r.action == "SSL_DO_VERIFY"));
@@ -58,7 +58,7 @@ fn advanced_visibility_dependencies_and_defaults() {
     ));
     s.advanced = true;
     assert!(s
-        .cards("settings")
+        .cards("editor")
         .into_iter()
         .flat_map(|c| c.1)
         .any(|r| r.action == "SSL_DO_VERIFY" && r.control == Control::Switch(true)));
@@ -102,29 +102,73 @@ fn editors_preserve_values_and_reject_incorrect_input() {
 }
 
 #[test]
-fn profiles_roundtrip_and_confirm_before_overwriting() {
+fn draft_is_saved_as_one_record_and_rename_never_overwrites() {
     let mut s = state(json!({"HOME_HOSTNAME":"example.net","HOME_PASSWORD":"private"}));
-    let data = store(s.event("name", " Дом:1 ", None));
+    s.name = " Дом:1 ".into();
+    let data = store(s.event("save", "", None));
     let saved = Profile::parse(data["PROFILE.Дом:1"].as_str().unwrap().as_bytes()).unwrap();
-    s.profiles.push("Дом:1".into());
-    assert!(
-        matches!(s.event("name","Дом:1",None),Effect::Prompt(d) if d.action=="overwrite:Дом:1")
-    );
-    assert!(
-        matches!(s.event("profile:Дом:1","",Some(&saved)),Effect::Prompt(d) if d.action=="load:Дом:1"&&!d.message.contains("private"))
-    );
+    assert_eq!(saved.string("HOME_PASSWORD"), "private");
+    assert_eq!(data["CURRENT_PROFILE"], "Дом:1");
+    s.route = "editor".into();
+    s.selected = "Дом:1".into();
+    s.original = s.selected.clone();
+    s.profiles = vec![s.selected.clone(), "Работа".into()];
+    s.dirty = true;
+    assert!(matches!(s.event("back","",None), Effect::Prompt(d) if d.action == "discard"));
+    s.name = "Работа".into();
+    assert!(matches!(s.event("save", "", None), Effect::Message(_)));
     assert!(matches!(
-        s.event("profile:broken", "", None),
+        s.event("save_copy", "Дом:1", None),
         Effect::Message(_)
     ));
+    s.name = "Дом".into();
+    let renamed = store(s.event("save", "", None));
+    assert_eq!(renamed["CURRENT_PROFILE"], "Дом");
+    assert_eq!(renamed["PROFILE.Дом"], data["PROFILE.Дом:1"]);
+    assert_eq!(renamed.get("PROFILE.Дом:1"), Some(&Value::Null));
+    let copied = store(s.event("save_copy", "Копия", None));
+    assert_eq!(copied, json!({"PROFILE.Копия":data["PROFILE.Дом:1"]}));
     assert_eq!(
-        store(s.event("load:Дом:1", "", Some(&saved)))["HOME_PASSWORD"],
-        "private"
+        store(s.event("remove", "", None)),
+        json!({"PROFILE.Дом:1":null,"CURRENT_PROFILE":"Работа"})
     );
-    assert_eq!(
-        store(s.event("remove:Дом:1", "", None)),
-        json!({"PROFILE.Дом:1":null})
-    );
+    s.active = true;
+    assert!(matches!(s.event("remove", "", None), Effect::Message(_)));
+}
+
+#[test]
+fn only_editor_shows_profile_fields() {
+    let mut s = state(json!({"HOME_HOSTNAME":"secret.example","HOME_USERNAME":"private"}));
+    s.profiles = vec!["Дом".into(), "Офис".into()];
+    s.selected = "Дом".into();
+    s.active = true;
+    for route in ["home", "settings", "profiles"] {
+        for r in s.cards(route).into_iter().flat_map(|c| c.1) {
+            assert!(!r.detail.contains("secret.example") && !r.detail.contains("private"));
+            assert!(!r.action.starts_with("HOME_"));
+        }
+    }
+    let rows = &s.cards("home")[0].1;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].control, Control::Switch(true));
+    assert_eq!(rows[1].control, Control::Switch(false));
+    s.automatic = true;
+    s.ready = "2.0.0".into();
+    assert!(s
+        .cards("settings")
+        .iter()
+        .flat_map(|c| &c.1)
+        .any(|r| r.action == "unattended"));
+    assert!(matches!(
+        s.event("install_update", "", None),
+        Effect::Message(_)
+    ));
+    s.sdk = 23;
+    assert!(!s
+        .cards("settings")
+        .iter()
+        .flat_map(|c| &c.1)
+        .any(|r| matches!(r.action.as_str(), "tile" | "unattended")));
 }
 
 #[test]
@@ -143,7 +187,7 @@ fn app_search_and_page_navigation_keep_hidden_selections() {
         store(s.event("clear_all", "", None))["ROUTE_SELECTED_APPS"],
         json!(["hidden"])
     );
-    assert!(matches!(s.event("back","",None),Effect::Draw(k) if k=="settings"));
+    assert!(matches!(s.event("back","",None),Effect::Draw(k) if k=="editor"));
     s.apps = Some((0..35).map(|i| (format!("p{i}"), "app".into())).collect());
     let rows = s.cards("apps:0:").into_iter().flat_map(|c| c.1);
     assert_eq!(
@@ -160,14 +204,14 @@ fn app_search_and_page_navigation_keep_hidden_selections() {
 
 #[test]
 fn connection_and_permission_flow() {
-    let mut s = state(json!({}));
-    assert!(store(s.event("power", "", None))["HOME_STATUS"].is_string());
-    s.profile
-        .string_setting
-        .insert("HOME_HOSTNAME".into(), "vpn.example".into());
+    let mut s = state(json!({"HOME_HOSTNAME":"vpn.example"}));
     assert!(matches!(
-        s.event("power", "", None),
-        Effect::Command("connect", _)
+        s.event("power:broken", "", None),
+        Effect::Message(_)
+    ));
+    assert!(matches!(
+        s.event("power:Дом", "", Some(&s.profile)),
+        Effect::Command("connect", key) if key=="Дом"
     ));
     s.ru = true;
     assert_eq!(
@@ -175,14 +219,17 @@ fn connection_and_permission_flow() {
         "Доступ к VPN не предоставлен"
     );
     s.active = true;
+    s.selected = "Дом".into();
     assert!(matches!(
-        s.event("power", "", None),
+        s.event("power:Дом", "", None),
         Effect::Command("disconnect", _)
     ));
+    assert!(
+        matches!(s.event("power:Офис", "", Some(&s.profile)), Effect::Command("connect", key) if key=="Офис")
+    );
+    s.switching = true;
     assert!(matches!(
-        s.event("item:0", "", None),
-        Effect::Command("tile", _)
+        s.event("power:Офис", "", Some(&s.profile)),
+        Effect::None
     ));
-    s.sdk = 23;
-    assert!(!s.menu().iter().any(|item| item.0 == "tile"));
 }

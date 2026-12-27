@@ -15,6 +15,7 @@ mod tls_tests;
 mod transport;
 mod tunnel;
 mod ui;
+mod update;
 mod wire;
 
 type Result<T> = std::result::Result<T, &'static str>;

@@ -18,7 +18,21 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
-import org.robolectric.shadows.ShadowPopupMenu
+import org.robolectric.shadows.ShadowVpnService
+import org.robolectric.RuntimeEnvironment
+import android.app.job.JobScheduler
+import android.content.pm.PackageInfo
+import android.content.pm.Signature
+import android.content.pm.SigningInfo
+import kittoku.osc.io.NativeClient
+import kittoku.osc.preference.ProfileStore
+import kittoku.osc.preference.exportProfile
+import kittoku.osc.service.ACTION_VPN_CONNECT
+import kittoku.osc.service.ACTION_VPN_DISCONNECT
+import kittoku.osc.update.InvalidUpdate
+import kittoku.osc.update.ReleaseFiles
+import kittoku.osc.update.Updates
+import org.json.JSONObject
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "ru-rRU-w360dp-h800dp")
@@ -46,6 +60,7 @@ class NativeUiTest {
     }
 
     @Before fun launch() {
+        appPreferences(RuntimeEnvironment.getApplication()).edit().putBoolean(Updates.AUTO, false).apply()
         controller.setup()
         settle()
     }
@@ -54,43 +69,102 @@ class NativeUiTest {
         controller.pause().stop().destroy()
     }
 
-    @Test fun saveLoadReplaceAndDelete() {
-        assertFalse(checked("power"))
+    private fun createProfile() {
+        click("profiles")
+        click("new")
+        edit("rename", "Дом:1")
         edit("HOME_HOSTNAME", "vpn.example")
         edit("HOME_USERNAME", "Тест")
         edit("HOME_PASSWORD", "pass word")
-        click("profiles")
-        edit("save", "Дом:1")
+        click("save")
+    }
+
+    @Test fun createCopyEditDiscardRenameAndDelete() {
+        assertTrue(ProfileStore(prefs).names.isEmpty())
+        assertNull(find("menu"))
+        assertNull(find("HOME_HOSTNAME"))
+        assertNull(find("import"))
+        createProfile()
         assertTrue(prefs.contains("PROFILE.Дом:1"))
-        edit("save", "Дом:1")
-        confirm()
-        click("home")
+        assertNull(find("HOME_USERNAME"))
+        click("profile:Дом:1")
         edit("HOME_USERNAME", "edited")
-        click("profiles")
-        click("profile:Дом:1")
-        confirm()
         assertEquals("Тест", prefs.getString("HOME_USERNAME", null))
+        click("back")
+        confirm()
+        click("profile:Дом:1")
+        edit("copy", "Офис")
+        assertEquals("Тест", ProfileStore(prefs).load("Офис")!!.getString("HOME_USERNAME"))
+        click("profile:Офис")
+        edit("rename", "Дача")
+        edit("HOME_PASSWORD", "other")
+        click("save")
+        assertFalse(prefs.contains("PROFILE.Офис"))
         assertEquals("pass word", prefs.getString("HOME_PASSWORD", null))
+        click("home")
+        assertFalse(checked("power:Дом:1"))
+        assertFalse(checked("power:Дача"))
+        assertNull(find("HOME_PASSWORD"))
         click("profiles")
         click("profile:Дом:1")
-        confirm(DialogInterface.BUTTON_NEUTRAL)
+        click("delete")
+        assertTrue(prefs.contains("PROFILE.Дом:1"))
         confirm()
-        assertFalse(prefs.contains("PROFILE.Дом:1"))
         assertNull(find("profile:Дом:1"))
+        assertEquals("Дача", ProfileStore(prefs).selected)
+        assertEquals("other", prefs.getString("HOME_PASSWORD", null))
+    }
+
+    @Test fun switchDisconnectsBeforeApplyingSecondProfile() {
+        createProfile()
+        click("profile:Дом:1")
+        edit("HOME_HOSTNAME", "second.example")
+        edit("copy", "Офис")
+        click("home")
+        ShadowVpnService.setPrepareResult(null)
+        click("power:Дом:1")
+        assertEquals(ACTION_VPN_CONNECT, shadowOf(activity).nextStartedService.action)
+        prefs.edit().putBoolean("ROOT_STATE", true).apply()
+        settle()
+        assertTrue(checked("power:Дом:1"))
+        click("power:Офис")
+        assertEquals(ACTION_VPN_DISCONNECT, shadowOf(activity).nextStartedService.action)
+        assertEquals("vpn.example", prefs.getString("HOME_HOSTNAME", ""))
+        assertNull(shadowOf(activity).nextStartedService)
+        prefs.edit().putBoolean("ROOT_STATE", false).apply()
+        settle()
+        assertEquals(ACTION_VPN_CONNECT, shadowOf(activity).nextStartedService.action)
+        assertEquals("second.example", prefs.getString("HOME_HOSTNAME", ""))
+    }
+
+    @Test fun migrateWorkingCopyByAllSettingsAndKeepBothAccounts() {
+        val store = ProfileStore(prefs)
+        prefs.edit().clear().putString("HOME_HOSTNAME","vpn.example").putString("HOME_PASSWORD","one").apply()
+        val data = String(exportProfile(prefs))
+        prefs.edit().putString("PROFILE.Старый", data).apply()
+        store.migrate("Профиль")
+        assertEquals(listOf("Старый"), store.names)
+        assertEquals("Старый", store.selected)
+        prefs.edit().remove("CURRENT_PROFILE").putString("HOME_PASSWORD","two").apply()
+        store.migrate("Профиль")
+        store.migrate("Профиль")
+        assertEquals(2, store.names.size)
+        assertEquals("one", store.load("Старый")!!.getString("HOME_PASSWORD"))
+        assertEquals("two", store.load(store.selected)!!.getString("HOME_PASSWORD"))
     }
 
     @Test fun settingsDialogsAndAppNavigation() {
-        click("settings")
+        click("profiles")
+        click("new")
+        edit("HOME_HOSTNAME", "vpn.example")
         assertTrue(checked("ROUTE_DO_ADD_DEFAULT_ROUTE"))
         assertNull(find("SSL_DO_VERIFY"))
         assertFalse(view("ROUTE_SELECTED_APPS").isEnabled)
         edit("SSL_PORT", "8443")
-        assertEquals("8443", prefs.getString("SSL_PORT", null))
         click("PPP_AUTH_PROTOCOLS")
         assertTrue(dialog().listView.isItemChecked(0))
         dialog().listView.setItemChecked(0, false)
         confirm()
-        assertEquals(setOf("MSCHAPv2"), prefs.getStringSet("PPP_AUTH_PROTOCOLS", null))
         click("show_advanced_settings")
         assertTrue(checked("SSL_DO_VERIFY"))
         assertFalse(view("SSL_CERT_DIR").isEnabled)
@@ -98,26 +172,65 @@ class NativeUiTest {
         assertTrue(view("SSL_CERT_DIR").isEnabled)
         click("SSL_CERT_DIR")
         assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, shadowOf(activity).nextStartedActivityForResult.intent.action)
+        click("SSL_DO_SPECIFY_CERT")
         click("SSL_VERSION")
         dialog().listView.setItemChecked(1, true)
         confirm()
-        assertTrue(prefs.getString("SSL_VERSION", null)!!.startsWith("TLSv1."))
         click("ROUTE_DO_ENABLE_APP_BASED_RULE")
         click("ROUTE_SELECTED_APPS")
         edit("search", "Android")
         click("back")
         assertTrue(checked("show_advanced_settings"))
+        click("ROUTE_DO_ENABLE_APP_BASED_RULE")
+        click("save")
+        assertEquals("8443", prefs.getString("SSL_PORT", null))
+        assertEquals(setOf("MSCHAPv2"), prefs.getStringSet("PPP_AUTH_PROTOCOLS", null))
+        assertTrue(prefs.getString("SSL_VERSION", null)!!.startsWith("TLSv1."))
     }
 
-    @Test fun menuAndFileIntents() {
-        click("menu")
-        assertEquals(6, ShadowPopupMenu.getLatestPopupMenu().menu.size())
-        ShadowPopupMenu.getLatestPopupMenu().dismiss()
-        click("profiles")
+    @Test fun settingsSchedulerAndFileIntents() {
+        click("settings")
+        assertNotNull(find("tile"))
+        assertNotNull(find("check_update"))
+        assertNull(find("unattended"))
+        prefs.edit().putLong("UPDATE_LAST",System.currentTimeMillis()).apply()
+        click("automatic")
+        assertTrue(checked("automatic"))
+        assertFalse(checked("unattended"))
+        val scheduler = activity.getSystemService(JobScheduler::class.java)
+        assertTrue(scheduler.allPendingJobs.single().isPersisted)
+        click("automatic")
+        assertTrue(scheduler.allPendingJobs.isEmpty())
+        createProfile()
+        click("profile:Дом:1")
         click("export")
         confirm()
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, shadowOf(activity).nextStartedActivityForResult.intent.action)
+        click("back")
         click("import")
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, shadowOf(activity).nextStartedActivityForResult.intent.action)
+    }
+
+    @Test fun updateRejectsMismatchedSignersPackageVersionAndChecksum() {
+        val release = """{"tag_name":"v1.10.5","draft":false,"prerelease":false,"html_url":"https://github.com/yavasilek/Open-SSTP-Client-Rust/releases/tag/v1.10.5"}"""
+        val plan = JSONObject(String(NativeClient.updatePlan(release.toByteArray(),"1.10.4",true)!!))
+        assertEquals("Open-SSTP-1.10.5-arm64.apk", plan.getString("name"))
+        val sha = "ab".repeat(32)
+        val sums = "$sha  app.apk"
+        assertEquals(sha, ReleaseFiles.checksum(sums,"app.apk"))
+        for (bad in listOf("00  app.apk","$sums\n$sums","$sums.old")) {
+            assertThrows(InvalidUpdate::class.java) { ReleaseFiles.checksum(bad,"app.apk") }
+        }
+        fun info(code: Long, cert: String = "abcd", name: String = "kittoku.osc") = PackageInfo().apply {
+            packageName = name
+            versionName = "1.10.5"
+            longVersionCode = code
+            signingInfo = SigningInfo().also { shadowOf(it).setSignatures(arrayOf(Signature(cert))) }
+        }
+        assertTrue(ReleaseFiles.compatible(info(56),info(57),"1.10.5"))
+        assertFalse(ReleaseFiles.compatible(info(56),info(57,"abcd","other"),"1.10.5"))
+        assertFalse(ReleaseFiles.compatible(info(56),info(57,"1234"),"1.10.5"))
+        assertFalse(ReleaseFiles.compatible(info(56),info(56),"1.10.5"))
+        assertFalse(ReleaseFiles.compatible(info(56),info(57),"1.10.6"))
     }
 }

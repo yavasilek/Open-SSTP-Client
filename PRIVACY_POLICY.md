@@ -1,3 +1,20 @@
+## Android Rust fork maintained by yavasilek
+
+This fork stores server settings and credentials in the app's private preferences.
+Exported JSON files contain passwords in plain text. Only export them to a trusted location.
+The optional local log and the list of installed applications used for routing stay on the device.
+
+From 1.10.5, automatic update checks are enabled by default. Disable them in
+**Settings → Updates → Automatic updates**. Automatic and manual checks contact
+`api.github.com` over HTTPS. Downloads use `raw.githubusercontent.com`.
+GitHub receives the connection IP address, app version and requested file names.
+The updater does not send VPN credentials, profiles, installed app lists or logs.
+See the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+The system package installer receives a verified APK when you choose to install it
+or enable automatic installation on supported Android versions.
+
+The policy below is preserved for the original upstream application.
+
 ## Privacy Policy
 KOBAYASHI Ittoku built the Open SSTP Client app as an Open Source app. This SERVICE is provided by
 KOBAYASHI Ittoku at no cost and is intended for use as is. You are also highly encouraged to read

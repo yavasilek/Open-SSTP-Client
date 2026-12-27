@@ -18,11 +18,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.MenuItem
+import android.service.quicksettings.TileService
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
@@ -33,12 +32,13 @@ import kittoku.osc.BuildConfig
 import kittoku.osc.R
 import kittoku.osc.io.NativeClient
 import kittoku.osc.preference.OscPrefKey
-import kittoku.osc.preference.PROFILE_KEY_HEADER
 import kittoku.osc.preference.appPreferences
-import kittoku.osc.preference.applyValues
 import kittoku.osc.preference.defaults
+import kittoku.osc.preference.ProfileDraft
+import kittoku.osc.preference.ProfileStore
+import kittoku.osc.preference.CURRENT_PROFILE
+import kittoku.osc.update.Updates
 import kittoku.osc.preference.deserializeProfile
-import kittoku.osc.preference.exportProfile
 import kittoku.osc.preference.getInstalledAppInfos
 import kittoku.osc.service.ACTION_VPN_CONNECT
 import kittoku.osc.service.ACTION_VPN_DISCONNECT
@@ -57,8 +57,13 @@ private const val LOGS = 14
 
 /** Android lifecycle, event listeners and system intents for the Rust renderer. */
 class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickListener,
-    PopupMenu.OnMenuItemClickListener, SharedPreferences.OnSharedPreferenceChangeListener {
+    SharedPreferences.OnSharedPreferenceChangeListener {
     private val prefs by lazy { appPreferences(this) }
+    private val profiles by lazy { ProfileStore(prefs) }
+    private var draft: ProfileDraft? = null
+    private var nextProfile: String? = null
+    private var switching = false
+    private var permissionPending = false
     private val handler = Handler(Looper.getMainLooper())
     private var route = "home"
     private var scroll: ScrollView? = null
@@ -87,6 +92,14 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         WindowCompat.setDecorFitsSystemWindows(window, false)
         title = getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME
         route = savedInstanceState?.getString("route") ?: "home"
+        SstpVpnService.reconcile(prefs)
+        profiles.migrate(getString(R.string.profile))
+        draft = lastNonConfigurationInstance as? ProfileDraft
+        if (draft == null && (route == "editor" || route.startsWith("apps:"))) route = "profiles"
+        nextProfile = savedInstanceState?.getString("next")
+        permissionPending = savedInstanceState?.getBoolean("permissionPending") == true
+        switching = savedInstanceState?.getBoolean("switching") == true
+        if (intent.action == Updates.OPEN && savedInstanceState == null) route = "settings"
         initialY = savedInstanceState?.getInt("scroll") ?: 0
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { event("back") }
@@ -101,8 +114,20 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         if (isFinishing) return
         started = true
         prefs.registerOnSharedPreferenceChangeListener(this)
+        Updates.schedule(this)
+        resumeSwitch()
         event("render")
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Updates.OPEN && draft == null) {
+            route = "settings"
+            refresh()
+        }
+    }
+
+    override fun onRetainNonConfigurationInstance(): Any? = draft
 
     override fun onStop() {
         started = false
@@ -114,6 +139,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
 
     override fun onDestroy() {
         dialog?.dismiss()
+        handler.removeCallbacksAndMessages(null)
         appQuery++
         super.onDestroy()
     }
@@ -121,13 +147,19 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putString("route", route)
+        out.putString("next", nextProfile)
+        out.putBoolean("permissionPending", permissionPending)
+        out.putBoolean("switching", switching)
         out.putInt("scroll", scroll?.scrollY ?: 0)
     }
 
     @Deprecated("Legacy Android back button")
     override fun onBackPressed() = event("back")
 
-    override fun onSharedPreferenceChanged(prefs: SharedPreferences, key: String?) = refresh()
+    override fun onSharedPreferenceChanged(prefs: SharedPreferences, key: String?) {
+        if (key == OscPrefKey.ROOT_STATE && switching) handler.post { resumeSwitch() }
+        refresh()
+    }
 
     private fun refresh() {
         if (started && !needsRefresh) {
@@ -137,15 +169,23 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     }
 
     private fun event(action: String, value: String = "") {
-        val all = prefs.all
-        val keys = all.keys.filter { it.startsWith(PROFILE_KEY_HEADER) }.map { it.removePrefix(PROFILE_KEY_HEADER) }
+        val editor = draft
         val state = JSONObject()
-            .put("prefs", JSONObject(all.filterKeys(defaults::has)))
+            .put("prefs", editor?.values ?: JSONObject())
+            .put("original", editor?.original.orEmpty())
+            .put("name", editor?.name.orEmpty())
+            .put("dirty", editor?.dirty == true)
+            .put("selected", profiles.selected)
+            .put("switching", switching || permissionPending)
+            .put("automatic", prefs.getBoolean(Updates.AUTO, true))
+            .put("unattended", prefs.getBoolean(Updates.INSTALL, false))
+            .put("update", prefs.getString(Updates.STATUS, ""))
+            .put("ready", Updates.ready(this))
             .put("active", prefs.getBoolean(OscPrefKey.ROOT_STATE, false))
             .put("established", prefs.getBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false))
             .put("status", prefs.getString(OscPrefKey.HOME_STATUS, ""))
             .put("advanced", prefs.getBoolean("show_advanced_settings", false))
-            .put("profiles", JSONArray(keys))
+            .put("profiles", JSONArray(profiles.names))
             .put("route", route)
             .put("sdk", Build.VERSION.SDK_INT)
             .put("version", BuildConfig.VERSION_NAME)
@@ -153,18 +193,13 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
             .put("ru", Locale.getDefault().language == "ru")
             .put("dark", resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
             .put("icons", JSONArray(listOf(R.drawable.ui_shield, R.drawable.ui_home, R.drawable.ui_settings,
-                R.drawable.ui_profiles, R.drawable.ui_chevron, R.drawable.ui_more, R.drawable.ui_back)))
+                R.drawable.ui_profiles, R.drawable.ui_chevron, R.drawable.ui_back)))
         if (route.startsWith("apps:")) state.put("apps", appList)
         val bytes = state.toString().toByteArray()
         try { nativeUi(action, value, bytes) } finally { bytes.fill(0) }
     }
 
     override fun onClick(view: View) = event(view.tag as String)
-    override fun onMenuItemClick(item: MenuItem): Boolean {
-        event("item:" + item.itemId)
-        return true
-    }
-
     override fun onClick(dialog: DialogInterface, which: Int) {
         if (this.dialog === dialog) readDialog?.invoke(which)
     }
@@ -195,7 +230,15 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     fun saved(key: String): ByteArray? = prefs.getString(key, null)?.toByteArray()
 
     fun commit(data: ByteArray) {
-        try { applyValues(JSONObject(String(data, Charsets.UTF_8)), prefs) } finally { data.fill(0) }
+        val patch = try { JSONObject(String(data, Charsets.UTF_8)) } finally { data.fill(0) }
+        if (patch.keys().asSequence().all(defaults::has)) {
+            draft?.update(patch)
+        } else {
+            profiles.apply(patch)
+            if (patch.has(CURRENT_PROFILE) && Build.VERSION.SDK_INT >= 26) {
+                TileService.requestListeningState(this, ComponentName(this, SstpTileService::class.java))
+            }
+        }
         refresh()
     }
 
@@ -216,7 +259,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     }
 
     private fun queryApps() {
-        val background = prefs.getBoolean(OscPrefKey.ROUTE_DO_SHOW_BACKGROUND_APPS, false)
+        val background = draft?.values?.optBoolean(OscPrefKey.ROUTE_DO_SHOW_BACKGROUND_APPS, false) ?: false
         if (backgroundApps == background) return
         backgroundApps = background
         appList = null
@@ -240,22 +283,48 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         }
     }
 
+    private fun openEditor(original: String, values: JSONObject) {
+        val name = original.ifEmpty { profiles.nextName(getString(R.string.profile)) }
+        draft = ProfileDraft(original, name, values)
+        route = "editor"
+        scroll = null
+        refresh()
+    }
+
     fun command(operation: String, arg: String) {
         try {
             when (operation) {
                 "connect" -> {
+                    nextProfile = arg
                     val request = VpnService.prepare(this)
-                    if (request != null) startActivityForResult(request, VPN) else startTunnel()
+                    if (request != null) {
+                        permissionPending = true
+                        startActivityForResult(request, VPN)
+                    } else connectSelected()
                 }
                 "disconnect" -> startService(Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_DISCONNECT))
                 "tile" -> requestVpnTile()
                 "url" -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(arg)))
                 "message" -> Toast.makeText(this, arg, Toast.LENGTH_LONG).show()
-                "home" -> {
-                    route = "home"
+                "new" -> openEditor("", JSONObject(defaults.toString()))
+                "edit" -> {
+                    val values = profiles.load(arg) ?: return toast(R.string.invalid_profile)
+                    openEditor(arg, values)
+                }
+                "name" -> {
+                    draft?.apply { name = arg; dirty = true }
+                    refresh()
+                }
+                "close_editor" -> {
+                    draft = null
+                    route = "profiles"
                     scroll = null
                     refresh()
                 }
+                "check_update" -> Updates.check(this)
+                "automatic" -> Updates.automatic(this, arg.toBoolean())
+                "unattended" -> Updates.unattended(this, arg.toBoolean())
+                "install_update" -> Updates.install(this)
                 "finish" -> finish()
                 "import" -> startActivityForResult(
                     Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -276,15 +345,39 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         }
     }
 
-    private fun startTunnel() {
+    private fun connectSelected() {
+        switching = true
+        if (prefs.getBoolean(OscPrefKey.ROOT_STATE, false)) {
+            startService(Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_DISCONNECT))
+            refresh()
+        }
+        resumeSwitch()
+    }
+
+    // The previous service must fully release its TUN before a second start.
+    private fun resumeSwitch() {
+        if (!started || !switching || prefs.getBoolean(OscPrefKey.ROOT_STATE, false)) return
+        switching = false
+        val name = nextProfile ?: return
+        nextProfile = null
+        if (profiles.load(name) == null) return toast(R.string.invalid_profile)
+        profiles.apply(JSONObject().put(CURRENT_PROFILE, name))
         val intent = Intent(this, SstpVpnService::class.java).setAction(ACTION_VPN_CONNECT)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == Updates.PERMISSION || requestCode == Updates.PERMISSION + 1) {
+            Updates.permissionResult(this, requestCode)
+            return
+        }
         if (requestCode == VPN) {
-            if (resultCode == RESULT_OK) startTunnel() else event("denied")
+            permissionPending = false
+            if (resultCode == RESULT_OK) connectSelected() else {
+                nextProfile = null
+                event("denied")
+            }
             return
         }
         if (resultCode != RESULT_OK) return
@@ -294,12 +387,10 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
                 IMPORT -> {
                     val profile = contentResolver.openInputStream(uri)?.use { deserializeProfile(it.readBytes()) }
                     if (profile == null) return toast(R.string.invalid_profile)
-                    applyValues(profile.getJSONObject("values"), prefs)
-                    command("home", "")
-                    toast(R.string.imported)
+                    openEditor("", profile.getJSONObject("values"))
                 }
                 EXPORT -> {
-                    val bytes = exportProfile(prefs)
+                    val bytes = draft?.export() ?: return toast(R.string.document_error)
                     try {
                         checkNotNull(contentResolver.openOutputStream(uri)).use { it.write(bytes) }
                     } finally {
@@ -312,7 +403,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
                     val flags = if (requestCode == CERTS) read else read or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     contentResolver.takePersistableUriPermission(uri, flags)
                     val key = if (requestCode == CERTS) OscPrefKey.SSL_CERT_DIR else OscPrefKey.LOG_DIR
-                    prefs.edit().putString(key, uri.toString()).apply()
+                    draft?.update(JSONObject().put(key, uri.toString()))
+                    refresh()
                 }
             }
         } catch (_: Exception) {

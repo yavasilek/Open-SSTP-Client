@@ -130,9 +130,10 @@ impl Profile {
                         _ => None,
                     })
                     .collect();
-                value.sort();
-                value.dedup();
             }
+            // Missing keys and explicit defaults must produce the same export.
+            value.sort();
+            value.dedup();
         }
         cfg.uri_setting.retain(|_, value| !value.is_empty());
         Ok(cfg)
@@ -179,6 +180,14 @@ pub fn settings() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn implicit_and_explicit_defaults_migrate_to_one_profile() {
+        let default_values = Profile::default().preferences().to_string();
+        let implicit = Profile::from_preferences(b"{}").unwrap();
+        let explicit = Profile::from_preferences(default_values.as_bytes()).unwrap();
+        assert_eq!(implicit.preferences(), explicit.preferences());
+    }
 
     #[test]
     fn imports_partial_profiles_without_transient_state() {

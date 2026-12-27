@@ -9,6 +9,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.annotation.RequiresApi
 import kittoku.osc.preference.appPreferences
+import kittoku.osc.preference.CURRENT_PROFILE
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.accessor.getBooleanPrefValue
 import kittoku.osc.preference.checkPreferences
@@ -22,7 +23,7 @@ internal class SstpTileService : TileService() {
 
     private val listener by lazy {
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == OscPrefKey.ROOT_STATE) {
+            if (key == OscPrefKey.ROOT_STATE || key == CURRENT_PROFILE) {
                 updateTileState()
             }
         }
@@ -50,6 +51,7 @@ internal class SstpTileService : TileService() {
     }
 
     override fun onStartListening() {
+        SstpVpnService.reconcile(prefs)
         updateTileState()
 
         prefs.registerOnSharedPreferenceChangeListener(listener)

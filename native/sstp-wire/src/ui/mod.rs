@@ -47,7 +47,7 @@ impl<'j> Ui<'_, 'j> {
         Ok(())
     }
     fn saved(&mut self, action: &str) -> Result<Option<Profile>> {
-        let Some(("profile" | "load", name)) = action.split_once(':') else {
+        let Some(("power", name)) = action.split_once(':') else {
             return Ok(None);
         };
         let key = self.string(&format!("{}{name}", model::SAVED))?;
@@ -68,26 +68,28 @@ impl<'j> Ui<'_, 'j> {
     }
     fn dispatch(&mut self, action: &str, value: &str) -> Result<()> {
         let saved = self.saved(action)?;
-        match self.state.event(action, value, saved.as_ref()) {
+        let effect = self.state.event(action, value, saved.as_ref());
+        let finished = matches!(effect, Effect::Finish(_));
+        match effect {
             Effect::Draw(route) => self.draw(&route),
-            Effect::Store(values) => {
+            Effect::Store(values) | Effect::Finish(values) => {
                 let data = Zeroizing::new(values.to_string());
                 let bytes = self.env.byte_array_from_slice(data.as_bytes())?;
                 self.env
                     .call_method(&self.activity, "commit", "([B)V", &[V::Object(&bytes)])?;
-                if matches!(action.split(':').next(), Some("load" | "defaults")) {
-                    self.command("home", "")?;
-                } else if matches!(action.split(':').next(), Some("name" | "overwrite")) {
-                    self.command(
-                        "message",
-                        self.state.tr("Profile saved", "Профиль сохранён"),
-                    )?;
+                if finished {
+                    self.command("close_editor", "")?;
+                    if action != "remove" {
+                        self.command(
+                            "message",
+                            self.state.tr("Profile saved", "Профиль сохранён"),
+                        )?;
+                    }
                 }
                 Ok(())
             }
             Effect::Command(op, s) => self.command(op, &s),
             Effect::Message(s) => self.command("message", &s),
-            Effect::Menu => self.menu(),
             Effect::Prompt(d) => self.prompt(d),
             Effect::None => Ok(()),
         }

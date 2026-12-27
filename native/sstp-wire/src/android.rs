@@ -373,3 +373,21 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_status(
         .and_then(|s| env.new_string(s).map_err(|_| JNI_ERROR))
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_updatePlan(
+    mut env: JNIEnv,
+    _class: JObject,
+    data: JByteArray,
+    installed: JString,
+    arm64: jni::sys::jboolean,
+) -> jbyteArray {
+    let Ok(version) = env.get_string(&installed) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(raw) = input(&env, data) else {
+        return std::ptr::null_mut();
+    };
+    crate::update::plan(&raw, &String::from(version), arm64 != 0)
+        .map_or(std::ptr::null_mut(), |v| json(&env, v))
+}

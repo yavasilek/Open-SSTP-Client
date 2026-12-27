@@ -22,6 +22,7 @@ internal object NativeClient {
     }
 
     external fun settings(): ByteArray
+    external fun updatePlan(data: ByteArray, installed: String, arm64: Boolean): ByteArray?
     external fun importProfile(profile: ByteArray): ByteArray?
     external fun exportProfile(preferences: ByteArray): ByteArray
     external fun validate(preferences: ByteArray): String?
