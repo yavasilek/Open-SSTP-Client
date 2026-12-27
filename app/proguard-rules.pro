@@ -19,3 +19,13 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Rust creates Android views via the activity and its JNI callbacks.
+-keep class kittoku.osc.activity.MainActivity { public <methods>; native <methods>; }
+
+-keep class kittoku.osc.io.NativeClient { native <methods>; }
+# JNI uses the callback interface and the concrete adapter's JVM method names.
+-keep interface kittoku.osc.io.NativePlatform { *; }
+-keepclassmembers class * implements kittoku.osc.io.NativePlatform {
+    public <methods>;
+}

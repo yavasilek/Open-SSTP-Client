@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">Open SSTP Client</string>
+    <string name="vpn_tile_already_added">The VPN tile is already in Quick Settings.</string>
+    <string name="vpn_tile_manual">Open Quick Settings, tap Edit, and add Open SSTP Client.</string>
+    <string name="imported">Profile imported</string>
+    <string name="exported">Profile exported</string>
+    <string name="document_error">Cannot open or save the file</string>
+    <string name="invalid_profile">Invalid profile</string>
+    <string name="missing_library">Cannot load the Rust library. Install the universal APK.</string>
+    <string name="unavailable">Action unavailable on this device</string>
 </resources>

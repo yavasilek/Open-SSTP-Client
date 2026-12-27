@@ -16,32 +16,18 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.documentfile.provider.DocumentFile
-import androidx.preference.PreferenceManager
+import kittoku.osc.preference.appPreferences
 import kittoku.osc.R
-import kittoku.osc.SharedBridge
 import kittoku.osc.control.Controller
 import kittoku.osc.control.LogWriter
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.accessor.getBooleanPrefValue
-import kittoku.osc.preference.accessor.getIntPrefValue
 import kittoku.osc.preference.accessor.getURIPrefValue
-import kittoku.osc.preference.accessor.resetReconnectionLife
-import kittoku.osc.preference.accessor.setBooleanPrefValue
-import kittoku.osc.preference.accessor.setIntPrefValue
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kittoku.osc.preference.accessor.setStringPrefValue
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
 
 internal const val ACTION_VPN_CONNECT = "kittoku.osc.connect"
 internal const val ACTION_VPN_DISCONNECT = "kittoku.osc.disconnect"
@@ -56,20 +42,17 @@ internal const val NOTIFICATION_RECONNECT_ID = 2
 internal const val NOTIFICATION_DISCONNECT_ID = 3
 internal const val NOTIFICATION_CERTIFICATE_ID = 4
 
-
 internal class SstpVpnService : VpnService() {
     private lateinit var prefs: SharedPreferences
-    private lateinit var listener: SharedPreferences.OnSharedPreferenceChangeListener
     private lateinit var notificationManager: NotificationManagerCompat
-    internal lateinit var scope: CoroutineScope
 
     internal var logWriter: LogWriter? = null
-    private var controller: Controller?  = null
-
-    private var jobReconnect: Job? = null
+    private var controller: Controller? = null
 
     private fun setRootState(state: Boolean) {
-        setBooleanPrefValue(state, OscPrefKey.ROOT_STATE, prefs)
+        prefs.edit().putBoolean(OscPrefKey.ROOT_STATE, state)
+            .putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false).apply()
+        requestTileListening()
     }
 
     private fun requestTileListening() {
@@ -81,61 +64,43 @@ internal class SstpVpnService : VpnService() {
     }
 
     override fun onCreate() {
+        super.onCreate()
         notificationManager = NotificationManagerCompat.from(this)
 
-        prefs = PreferenceManager.getDefaultSharedPreferences(this)
-
-        listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == OscPrefKey.ROOT_STATE.name) {
-                val newState = getBooleanPrefValue(OscPrefKey.ROOT_STATE, prefs)
-
-                setBooleanPrefValue(newState, OscPrefKey.HOME_CONNECTOR, prefs)
-                requestTileListening()
-            }
-        }
-
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-
-        scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        prefs = appPreferences(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return when (intent?.action) {
             ACTION_VPN_CONNECT -> {
-                controller?.kill(false, null)
+                if (controller != null) return START_STICKY
 
                 beForegrounded()
-                resetReconnectionLife(prefs)
+                cancelNotification(NOTIFICATION_ERROR_ID)
+                setStringPrefValue("", OscPrefKey.HOME_STATUS, prefs)
                 if (getBooleanPrefValue(OscPrefKey.LOG_DO_SAVE_LOG, prefs)) {
-                    prepareLogWriter()
+                    try {
+                        prepareLogWriter()
+                    } catch (_: SecurityException) {
+                        notifyError("LOG: Select the log folder again in Advanced settings.")
+                    } catch (_: IOException) {
+                        notifyError("LOG: Cannot open the log file.")
+                    }
                 }
 
                 logWriter?.write("Establish VPN connection")
 
-                initializeClient()
-
                 setRootState(true)
+                controller = Controller(this).also { it.start() }
 
                 START_STICKY
             }
 
             else -> {
-                // ensure that reconnection has been completely canceled or done
-                runBlocking { jobReconnect?.cancelAndJoin() }
-
-                controller?.disconnect()
-                controller = null
-
-                close()
+                controller?.disconnect() ?: close()
 
                 START_NOT_STICKY
             }
-        }
-    }
-
-    private fun initializeClient() {
-        controller = Controller(SharedBridge(this)).also {
-            it.launchJobMain()
         }
     }
 
@@ -168,28 +133,6 @@ internal class SstpVpnService : VpnService() {
         }
 
         logWriter = LogWriter(stream)
-    }
-
-    internal fun launchJobReconnect() {
-        jobReconnect = scope.launch {
-            try {
-                getIntPrefValue(OscPrefKey.RECONNECTION_LIFE, prefs).also {
-                    val life = it - 1
-                    setIntPrefValue(life, OscPrefKey.RECONNECTION_LIFE, prefs)
-
-                    val message = "Reconnection will be tried (LIFE = $life)"
-                    notifyMessage(message, NOTIFICATION_RECONNECT_ID, NOTIFICATION_RECONNECT_CHANNEL)
-                    logWriter?.report(message)
-                }
-
-                delay(getIntPrefValue(OscPrefKey.RECONNECTION_INTERVAL, prefs) * 1000L)
-
-                initializeClient()
-            } catch (_: CancellationException) { }
-            finally {
-                cancelNotification(NOTIFICATION_RECONNECT_ID)
-            }
-        }
     }
 
     private fun beForegrounded() {
@@ -236,6 +179,7 @@ internal class SstpVpnService : VpnService() {
     }
 
     internal fun notifyError(message: String) {
+        setStringPrefValue(message, OscPrefKey.HOME_STATUS, prefs)
         notifyMessage(message, NOTIFICATION_ERROR_ID, NOTIFICATION_ERROR_CHANNEL)
     }
 
@@ -259,16 +203,19 @@ internal class SstpVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        logWriter?.write("Terminate VPN connection")
-        logWriter?.close()
-        logWriter = null
-
-        controller?.kill(false, null)
+        cancelNotification(NOTIFICATION_RECONNECT_ID)
+        controller?.onServiceDestroyed()
         controller = null
 
-        scope.cancel()
+        try {
+            logWriter?.write("Terminate VPN connection")
+            logWriter?.close()
+        } catch (_: IOException) {
+            // The user may have revoked storage access during this session.
+        }
+        logWriter = null
 
         setRootState(false)
-        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        super.onDestroy()
     }
 }

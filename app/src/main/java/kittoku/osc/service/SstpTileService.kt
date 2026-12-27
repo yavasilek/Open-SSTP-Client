@@ -8,7 +8,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.annotation.RequiresApi
-import androidx.preference.PreferenceManager
+import kittoku.osc.preference.appPreferences
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.accessor.getBooleanPrefValue
 import kittoku.osc.preference.checkPreferences
@@ -17,12 +17,12 @@ import kittoku.osc.preference.checkPreferences
 @RequiresApi(Build.VERSION_CODES.N)
 internal class SstpTileService : TileService() {
     private val prefs by lazy {
-        PreferenceManager.getDefaultSharedPreferences(this)
+        appPreferences(this)
     }
 
     private val listener by lazy {
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == OscPrefKey.ROOT_STATE.name) {
+            if (key == OscPrefKey.ROOT_STATE) {
                 updateTileState()
             }
         }
@@ -34,36 +34,14 @@ internal class SstpTileService : TileService() {
     private val isVpnPrepared: Boolean
         get() = VpnService.prepare(this) == null
 
-    private fun invalidateTileState() {
-        qsTile.state = Tile.STATE_UNAVAILABLE
-        qsTile.updateTile()
-    }
-
     private fun updateTileState() {
-        qsTile.state = if (rootState) {
-            Tile.STATE_ACTIVE
-        } else {
-            Tile.STATE_INACTIVE
-        }
-
-        qsTile.updateTile()
-    }
-
-    private fun flipTileState() {
-        qsTile.state = if (qsTile.state == Tile.STATE_ACTIVE) {
-            Tile.STATE_INACTIVE
-        } else {
-            Tile.STATE_ACTIVE
-        }
-
-        qsTile.updateTile()
-    }
-
-    private fun initializeState() {
-        if (isVpnPrepared) {
-            updateTileState()
-        } else {
-            invalidateTileState()
+        qsTile?.apply {
+            state = when {
+                rootState -> Tile.STATE_ACTIVE
+                !isVpnPrepared || checkPreferences(prefs) != null -> Tile.STATE_UNAVAILABLE
+                else -> Tile.STATE_INACTIVE
+            }
+            updateTile()
         }
     }
 
@@ -72,7 +50,7 @@ internal class SstpTileService : TileService() {
     }
 
     override fun onStartListening() {
-        initializeState()
+        updateTileState()
 
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
@@ -92,13 +70,9 @@ internal class SstpTileService : TileService() {
     }
 
     override fun onClick() {
-        if (!isVpnPrepared || checkPreferences(prefs) != null) return
-
-        flipTileState()
-
-        when (qsTile.state) {
-            Tile.STATE_ACTIVE -> startVpnService(ACTION_VPN_CONNECT)
-            Tile.STATE_INACTIVE -> startVpnService(ACTION_VPN_DISCONNECT)
+        when {
+            rootState -> startVpnService(ACTION_VPN_DISCONNECT)
+            isVpnPrepared && checkPreferences(prefs) == null -> startVpnService(ACTION_VPN_CONNECT)
         }
     }
 }

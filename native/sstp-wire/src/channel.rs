@@ -1,0 +1,302 @@
+//! The TLS state and both directions of TUN traffic live on one Rust thread.
+//! Never hold the TLS connection across a blocking read while a TUN packet waits.
+use crate::{
+    config::Network,
+    tls::{self, Tls},
+    transport,
+    tunnel::Tunnel,
+    Result,
+};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::{
+    io::{self, ErrorKind, Read, Write},
+    net::{TcpStream, ToSocketAddrs},
+    os::fd::{AsRawFd, RawFd},
+    time::{Duration, Instant},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+const POLL_MS: i32 = 200;
+const WRITE_ERROR: &str = "SSL: Socket write failed";
+
+pub trait SocketControl {
+    fn protect(&mut self, fd: RawFd) -> Result<()>;
+    fn check_cancelled(&mut self) -> Result<()>;
+}
+
+fn poll(socket: RawFd, events: libc::c_short, tun: Option<RawFd>) -> Result<(libc::c_short, bool)> {
+    let mut fds = [
+        libc::pollfd {
+            fd: socket,
+            events,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: tun.unwrap_or(-1),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    // SAFETY: fds contains exactly two initialized pollfds. Owners are kept
+    // alive by the caller. A negative descriptor is ignored by poll.
+    let count = unsafe { libc::poll(fds.as_mut_ptr(), 2, POLL_MS) };
+    if count < 0 {
+        if io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+            return Ok((0, false));
+        }
+        return Err("VPN: Socket poll failed");
+    }
+    if fds[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+        return Err("VPN: Tunnel closed");
+    }
+    if fds[0].revents & libc::POLLNVAL != 0 {
+        return Err("SSL: Invalid socket");
+    }
+    Ok((fds[0].revents, fds[1].revents & libc::POLLIN != 0))
+}
+
+fn blocked(e: &io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+}
+
+struct Interface {
+    tun: Tunnel,
+    mtu: usize,
+    ipv4: bool,
+    ipv6: bool,
+}
+
+pub struct Channel {
+    tcp: TcpStream,
+    pub tls: Option<Tls>,
+    interface: Option<Interface>,
+    stalled: Option<Instant>,
+}
+
+impl Channel {
+    pub fn connect(host: &str, port: i32, platform: &mut impl SocketControl) -> Result<Self> {
+        let addresses = (host, port as u16)
+            .to_socket_addrs()
+            .map_err(|_| "SSL: DNS lookup failed")?;
+        let start = Instant::now();
+        for addr in addresses {
+            platform.check_cancelled()?;
+            let Ok(sock) =
+                Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))
+            else {
+                continue;
+            };
+            sock.set_nonblocking(true)
+                .map_err(|_| "SSL: Cannot configure TCP")?;
+            // Android must exempt the socket before the first outgoing SYN.
+            platform.protect(sock.as_raw_fd())?;
+            if let Err(e) = sock.connect(&addr.into()) {
+                if e.raw_os_error() != Some(libc::EINPROGRESS) {
+                    continue;
+                }
+                loop {
+                    platform.check_cancelled()?;
+                    if start.elapsed() >= TIMEOUT {
+                        return Err("SSL: TCP connection timed out");
+                    }
+                    if poll(sock.as_raw_fd(), libc::POLLOUT, None)?.0 != 0 {
+                        break;
+                    }
+                }
+                if !matches!(sock.take_error(), Ok(None)) {
+                    continue;
+                }
+            }
+            let tcp: TcpStream = sock.into();
+            let _ = tcp.set_nodelay(true);
+            return Ok(Self {
+                tcp,
+                tls: None,
+                interface: None,
+                stalled: None,
+            });
+        }
+        Err("SSL: Cannot connect to server")
+    }
+
+    pub fn activate(&mut self, fd: RawFd, plan: &Network) -> Result<()> {
+        let mtu = usize::from(plan.mtu);
+        if !(68..=2000).contains(&mtu) {
+            return Err("IP: Invalid MTU");
+        }
+        self.interface = Some(Interface {
+            tun: Tunnel::duplicate(fd)?,
+            mtu,
+            ipv4: plan.addresses.iter().any(|(ip, _)| ip.is_ipv4()),
+            ipv6: plan.addresses.iter().any(|(ip, _)| ip.is_ipv6()),
+        });
+        Ok(())
+    }
+
+    pub fn established(&self) -> bool {
+        self.interface.is_some()
+    }
+
+    pub fn deliver(&mut self, packet: &[u8]) -> Result<()> {
+        self.interface
+            .as_mut()
+            .ok_or("IP: Missing tunnel")?
+            .tun
+            .write(packet)
+    }
+
+    fn flush_tls(&mut self) -> Result<()> {
+        let Some(tls) = &mut self.tls else {
+            return Ok(());
+        };
+        while tls.connection.wants_write() {
+            match tls.connection.write_tls(&mut self.tcp) {
+                Ok(0) => return Err(WRITE_ERROR),
+                Ok(_) => self.stalled = None,
+                Err(e) if blocked(&e) => {
+                    if self.stalled.get_or_insert_with(Instant::now).elapsed() >= TIMEOUT {
+                        return Err("SSL: Write timeout");
+                    }
+                    break;
+                }
+                Err(_) => return Err(WRITE_ERROR),
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_tls(&mut self) -> Result<()> {
+        let tls = self.tls.as_mut().ok_or("SSL: TLS not started")?;
+        match tls.connection.read_tls(&mut self.tcp) {
+            Ok(0) => return Err("SSTP_CONTROL: Connection closed by server"),
+            Ok(_) => {
+                tls.connection
+                    .process_new_packets()
+                    .map_err(tls::describe)?;
+            }
+            Err(e) if blocked(&e) => (),
+            Err(_) => return Err("SSL: Socket read failed"),
+        }
+        self.flush_tls()
+    }
+
+    pub fn handshake(&mut self, tls: Tls, platform: &mut impl SocketControl) -> Result<Vec<u8>> {
+        self.tls = Some(tls);
+        let start = Instant::now();
+        self.flush_tls()?;
+        loop {
+            platform.check_cancelled()?;
+            if start.elapsed() >= TIMEOUT {
+                return Err("SSL: TLS handshake timed out");
+            }
+            let tls = self.tls.as_ref().ok_or("SSL: TLS not started")?;
+            if !tls.connection.is_handshaking() && !tls.connection.wants_write() {
+                return tls.peer();
+            }
+            let events = if tls.connection.wants_write() {
+                libc::POLLOUT
+            } else {
+                libc::POLLIN
+            };
+            if poll(self.tcp.as_raw_fd(), events, None)?.0 == 0 {
+                continue;
+            }
+            if events == libc::POLLOUT {
+                self.flush_tls()?;
+            } else {
+                self.receive_tls()?;
+            }
+        }
+    }
+
+    pub fn send(&mut self, mut data: &[u8], platform: &mut impl SocketControl) -> Result<()> {
+        if let Some(tls) = &mut self.tls {
+            tls.connection
+                .writer()
+                .write_all(data)
+                .map_err(|_| WRITE_ERROR)?;
+            return self.flush_tls();
+        }
+        // Only the proxy CONNECT request precedes the handshake.
+        let start = Instant::now();
+        while !data.is_empty() {
+            platform.check_cancelled()?;
+            if start.elapsed() >= TIMEOUT {
+                return Err("PROXY: Write timeout");
+            }
+            match self.tcp.write(data) {
+                Ok(0) => return Err("PROXY: Socket closed"),
+                Ok(n) => data = &data[n..],
+                Err(e) if blocked(&e) => {
+                    poll(self.tcp.as_raw_fd(), libc::POLLOUT, None)?;
+                }
+                Err(_) => return Err("PROXY: Socket write failed"),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read(&mut self, buf: &mut [u8], platform: &mut impl SocketControl) -> Result<i32> {
+        if let Some(tls) = &mut self.tls {
+            match tls.connection.reader().read(buf) {
+                Ok(0) => return Ok(-1),
+                Ok(n) => return Ok(n as i32),
+                Err(e) if blocked(&e) => (),
+                Err(_) => return Err("SSL: TLS read failed"),
+            }
+        }
+        // Backpressure applies only to the TUN uplink. Always allow inbound
+        // packets, TLS control messages and SSTP timers to make progress.
+        let writing = self
+            .tls
+            .as_ref()
+            .is_some_and(|t| t.connection.wants_write());
+        let events = if writing {
+            libc::POLLIN | libc::POLLOUT
+        } else {
+            libc::POLLIN
+        };
+        let tun = self
+            .interface
+            .as_ref()
+            .filter(|_| !writing)
+            .map(|t| t.tun.fd());
+        let (ready, outgoing) = poll(self.tcp.as_raw_fd(), events, tun)?;
+        if writing {
+            self.flush_tls()?;
+        }
+        if ready & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0 {
+            if self.tls.is_some() {
+                self.receive_tls()?;
+            } else {
+                return match self.tcp.read(buf) {
+                    Ok(0) => Ok(-1),
+                    Ok(n) => Ok(n as i32),
+                    Err(e) if blocked(&e) => Ok(0),
+                    Err(_) => Err("PROXY: Socket read failed"),
+                };
+            }
+        }
+        if outgoing {
+            let iface = self.interface.as_mut().ok_or("IP: Missing tunnel")?;
+            let mut frame = [0; 2008];
+            if let Some(n) = iface.tun.read_ready(&mut frame[8..8 + iface.mtu])? {
+                let packet = &mut frame[..8 + n];
+                if transport::wrap_ip(packet, iface.ipv4, iface.ipv6)? {
+                    self.send(packet, platform)?;
+                }
+            }
+        }
+        // Yield to the session clock before draining the next record.
+        Ok(0)
+    }
+
+    pub fn close(&mut self) {
+        if let Some(tls) = &mut self.tls {
+            if !tls.connection.is_handshaking() {
+                tls.connection.send_close_notify();
+                let _ = self.flush_tls();
+            }
+        }
+    }
+}

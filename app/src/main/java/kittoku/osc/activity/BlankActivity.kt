@@ -1,54 +1,40 @@
 package kittoku.osc.activity
 
+import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
-import androidx.appcompat.app.AppCompatActivity
-import androidx.fragment.app.Fragment
+import android.widget.Toast
 import kittoku.osc.R
-import kittoku.osc.databinding.ActivityBlankBinding
-import kittoku.osc.fragment.AppsFragment
-import kittoku.osc.fragment.ProfilesFragment
-import kittoku.osc.fragment.SaveCertFragment
 
-
-internal const val BLANK_ACTIVITY_TYPE_PROFILES = 0
-internal const val BLANK_ACTIVITY_TYPE_APPS = 1
-internal const val BLANK_ACTIVITY_TYPE_SAVE_CERT = 2
-
-internal const val EXTRA_KEY_TYPE = "TYPE"
 internal const val EXTRA_KEY_CERT = "CERT"
 internal const val EXTRA_KEY_FILENAME = "FILENAME"
 
-class BlankActivity : AppCompatActivity() {
+// Notification entry point for saving the peer certificate via the system picker.
+class BlankActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val fragment: Fragment
-
-        when (intent.extras!!.getInt(EXTRA_KEY_TYPE)) {
-            BLANK_ACTIVITY_TYPE_PROFILES -> {
-                title = "Profiles"
-                fragment = ProfilesFragment()
-            }
-
-            BLANK_ACTIVITY_TYPE_APPS -> {
-                title = "Allowed/Disallowed Apps"
-                fragment = AppsFragment()
-            }
-
-            BLANK_ACTIVITY_TYPE_SAVE_CERT -> {
-                fragment = SaveCertFragment(intent)
-            }
-
-            else -> throw NotImplementedError(intent.toString())
+        if (savedInstanceState != null) return
+        val picker = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/x-x509-ca-cert")
+            .putExtra(Intent.EXTRA_TITLE, intent.getStringExtra(EXTRA_KEY_FILENAME))
+        try {
+            startActivityForResult(picker, 1)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, R.string.unavailable, Toast.LENGTH_LONG).show()
+            finish()
         }
+    }
 
-        val binding = ActivityBlankBinding.inflate(layoutInflater)
-        binding.root.fitsSystemWindows = true
-        setContentView(binding.root)
-
-        supportFragmentManager.beginTransaction().also {
-            it.replace(R.id.blank, fragment)
-            it.commit()
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        val bytes = intent.getByteArrayExtra(EXTRA_KEY_CERT)
+        if (resultCode == RESULT_OK && uri != null && bytes != null) {
+            runCatching {
+                checkNotNull(contentResolver.openOutputStream(uri)).use { it.write(bytes) }
+            }.onFailure { Toast.makeText(this, R.string.document_error, Toast.LENGTH_LONG).show() }
         }
+        finish()
     }
 }

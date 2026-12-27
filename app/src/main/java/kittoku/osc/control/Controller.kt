@@ -1,297 +1,99 @@
 package kittoku.osc.control
 
-import kittoku.osc.ControlMessage
-import kittoku.osc.Result
-import kittoku.osc.SharedBridge
-import kittoku.osc.Where
-import kittoku.osc.client.SSTP_REQUEST_TIMEOUT
-import kittoku.osc.client.SstpClient
-import kittoku.osc.client.ppp.IpcpClient
-import kittoku.osc.client.ppp.Ipv6cpClient
-import kittoku.osc.client.ppp.LCPClient
-import kittoku.osc.client.ppp.PPPClient
-import kittoku.osc.client.ppp.PPP_NEGOTIATION_TIMEOUT
-import kittoku.osc.client.ppp.auth.ChapClient
-import kittoku.osc.client.ppp.auth.ChapMSCHAPV2Client
-import kittoku.osc.client.ppp.auth.EAPClient
-import kittoku.osc.client.ppp.auth.EAPMSAuthClient
-import kittoku.osc.client.ppp.auth.PAPClient
-import kittoku.osc.debug.assertAlways
-import kittoku.osc.io.OutgoingManager
-import kittoku.osc.io.incoming.IncomingManager
-import kittoku.osc.preference.AUTH_PROTOCOL_EAP_MSCHAPv2
-import kittoku.osc.preference.AUTH_PROTOCOL_MSCHAPv2
-import kittoku.osc.preference.AUTH_PROTOCOl_PAP
-import kittoku.osc.preference.OscPrefKey
-import kittoku.osc.preference.accessor.getBooleanPrefValue
-import kittoku.osc.preference.accessor.getIntPrefValue
-import kittoku.osc.preference.accessor.resetReconnectionLife
-import kittoku.osc.terminal.SSL_REQUEST_INTERVAL
-import kittoku.osc.unit.sstp.SSTP_MESSAGE_TYPE_CALL_ABORT
-import kittoku.osc.unit.sstp.SSTP_MESSAGE_TYPE_CALL_DISCONNECT
-import kittoku.osc.unit.sstp.SSTP_MESSAGE_TYPE_CALL_DISCONNECT_ACK
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withTimeoutOrNull
+import android.os.Handler
+import android.os.Looper
+import kittoku.osc.preference.appPreferences
+import kittoku.osc.io.NativeClient
+import kittoku.osc.io.NativePlatform
+import kittoku.osc.preference.preferenceSnapshot
+import kittoku.osc.service.NOTIFICATION_ERROR_ID
+import kittoku.osc.service.NOTIFICATION_RECONNECT_CHANNEL
+import kittoku.osc.service.NOTIFICATION_RECONNECT_ID
+import kittoku.osc.service.SstpVpnService
+import kittoku.osc.terminal.IPTerminal
+import kittoku.osc.terminal.PlatformFailure
+import kittoku.osc.terminal.AndroidCertificates
+import java.io.IOException
+import kotlin.concurrent.thread
 
-
-internal class Controller(internal val bridge: SharedBridge) {
+// Android lifecycle and blocking platform calls. The same JNI invocation
+// owns the session and every reconnect, off the main looper.
+internal class Controller(private val service: SstpVpnService) : NativePlatform {
+    private val prefs = appPreferences(service)
+    private val certificates = AndroidCertificates(service)
+    @Volatile private var stopping = false
+    @Volatile private var finished = false
     private var observer: NetworkObserver? = null
+    private var vpn: IPTerminal? = null
 
-    private var sstpClient: SstpClient? = null
-    private var pppClient: PPPClient? = null
-    private var incomingManager: IncomingManager? = null
-    private var outgoingManager: OutgoingManager? = null
-
-    private var lcpClient: LCPClient? = null
-    private var papClient: PAPClient? = null
-    private var chapClient: ChapClient? = null
-    private var eapClient: EAPClient? = null
-    private var ipcpClient: IpcpClient? = null
-    private var ipv6cpClient: Ipv6cpClient? = null
-
-    private var jobMain: Job? = null
-
-    private val mutex = Mutex()
-
-    private val isReconnectionEnabled = getBooleanPrefValue(OscPrefKey.RECONNECTION_ENABLED, bridge.prefs)
-    private val isReconnectionAvailable: Boolean
-        get() = getIntPrefValue(OscPrefKey.RECONNECTION_LIFE, bridge.prefs) > 0
-
-    private fun attachHandler() {
-        bridge.handler = CoroutineExceptionHandler { _, throwable ->
-            kill(isReconnectionEnabled) {
-                val header = "OSC: ERR_UNEXPECTED"
-                bridge.service.logWriter?.report(header + "\n" + throwable.stackTraceToString())
-                bridge.service.notifyError(header)
+    fun start() {
+        val snapshot = preferenceSnapshot(prefs)
+        thread(name = "SSTP-service") {
+            try {
+                NativeClient.run(this, snapshot)?.let { onNotice(it, false) }
+            } catch (e: Exception) {
+                onNotice("VPN: " + errorDetail(e), false)
+            } catch (_: LinkageError) {
+                onNotice("VPN: Rust library unavailable", false)
+            } finally {
+                snapshot.fill(0)
+                endAttempt()
+                finished = true
+                service.close()
             }
         }
     }
 
-    internal fun launchJobMain() {
-        attachHandler()
+    override fun errorDetail(error: Throwable): String =
+        if (error is PlatformFailure) error.status
+        else generateSequence(error) { it.cause }.take(4)
+            .map { it.javaClass.simpleName }.distinct().joinToString(" / ")
 
-        jobMain = bridge.service.scope.launch(bridge.handler) {
-            bridge.attachSSLTerminal()
-            bridge.attachIPTerminal()
-
-
-            bridge.sslTerminal!!.initialize()
-            if (!expectProceeded(Where.SSL, SSL_REQUEST_INTERVAL)) {
-                return@launch
-            }
-
-
-            IncomingManager(bridge).also {
-                it.launchJobMain()
-                incomingManager = it
-            }
-
-
-            SstpClient(bridge).also {
-                sstpClient = it
-                incomingManager!!.registerMailbox(it)
-                it.launchJobRequest()
-
-                if (!expectProceeded(Where.SSTP_REQUEST, SSTP_REQUEST_TIMEOUT)) {
-                    return@launch
-                }
-
-                sstpClient!!.launchJobControl()
-            }
-
-
-            PPPClient(bridge).also {
-                pppClient = it
-                incomingManager!!.registerMailbox(it)
-                it.launchJobControl()
-            }
-
-
-            LCPClient(bridge).also {
-                incomingManager!!.registerMailbox(it)
-                it.launchJobNegotiation()
-
-                if (!expectProceeded(Where.LCP, PPP_NEGOTIATION_TIMEOUT)) {
-                    return@launch
-                }
-
-                incomingManager!!.unregisterMailbox(it)
-            }
-
-
-            val authTimeout = getIntPrefValue(OscPrefKey.PPP_AUTH_TIMEOUT, bridge.prefs) * 1000L
-            when (bridge.currentAuth) {
-                AUTH_PROTOCOl_PAP -> PAPClient(bridge).also {
-                    incomingManager!!.registerMailbox(it)
-                    it.launchJobAuth()
-
-                    if (!expectProceeded(Where.PAP, authTimeout)) {
-                        return@launch
-                    }
-
-                    incomingManager!!.unregisterMailbox(it)
-                }
-
-                AUTH_PROTOCOL_MSCHAPv2 -> ChapMSCHAPV2Client(bridge).also {
-                    chapClient = it
-                    incomingManager!!.registerMailbox(it)
-                    it.launchJobAuth()
-
-                    if (!expectProceeded(Where.CHAP, authTimeout)) {
-                        return@launch
-                    }
-                }
-
-                AUTH_PROTOCOL_EAP_MSCHAPv2 -> EAPMSAuthClient(bridge).also {
-                    eapClient = it
-                    incomingManager!!.registerMailbox(it)
-                    it.launchJobAuth()
-
-                    if (!expectProceeded(Where.EAP, authTimeout)) {
-                        return@launch
-                    }
-                }
-
-                else -> throw NotImplementedError(bridge.currentAuth)
-            }
-
-
-            sstpClient!!.sendCallConnected()
-
-
-            if (bridge.PPP_IPv4_ENABLED) {
-                IpcpClient(bridge).also {
-                    incomingManager!!.registerMailbox(it)
-                    it.launchJobNegotiation()
-
-                    if (!expectProceeded(Where.IPCP, PPP_NEGOTIATION_TIMEOUT)) {
-                        return@launch
-                    }
-
-                    incomingManager!!.unregisterMailbox(it)
-                }
-            }
-
-
-            if (bridge.PPP_IPv6_ENABLED) {
-                Ipv6cpClient(bridge).also {
-                    incomingManager!!.registerMailbox(it)
-                    it.launchJobNegotiation()
-
-                    if (!expectProceeded(Where.IPV6CP, PPP_NEGOTIATION_TIMEOUT)) {
-                        return@launch
-                    }
-
-                    incomingManager!!.unregisterMailbox(it)
-                }
-            }
-
-
-            bridge.ipTerminal!!.initialize()
-            if (!expectProceeded(Where.IP, null)) {
-                return@launch
-            }
-
-
-            OutgoingManager(bridge).also {
-                it.launchJobMain()
-                outgoingManager = it
-            }
-
-
-            observer = NetworkObserver(bridge)
-
-            if (isReconnectionEnabled) {
-                resetReconnectionLife(bridge.prefs)
-            }
-
-
-            expectProceeded(Where.SSTP_CONTROL, null) // wait ERR_ message until disconnection
-        }
+    override fun onNotice(message: String, retry: Boolean) {
+        if (stopping) return
+        if (retry) service.notifyMessage(message, NOTIFICATION_RECONNECT_ID, NOTIFICATION_RECONNECT_CHANNEL)
+        else service.notifyError(message)
+        service.logWriter?.write(message)
     }
 
-    private suspend fun expectProceeded(where: Where, timeout: Long?): Boolean {
-        val received = if (timeout != null) {
-            withTimeoutOrNull(timeout) {
-                bridge.controlMailbox.receive()
-            } ?: ControlMessage(where, Result.ERR_TIMEOUT)
-        } else {
-            bridge.controlMailbox.receive()
-        }
-
-        if (received.result == Result.PROCEEDED) {
-            assertAlways(received.from == where)
-
-            return true
-        }
-
-        val lastPacketType = if (received.result == Result.ERR_DISCONNECT_REQUESTED) {
-            SSTP_MESSAGE_TYPE_CALL_DISCONNECT_ACK
-        } else {
-            SSTP_MESSAGE_TYPE_CALL_ABORT
-        }
-
-        kill(isReconnectionEnabled) {
-            sstpClient?.sendLastPacket(lastPacketType)
-
-            val header = "${received.from.name}: ${received.result.name}"
-            var log = header
-            if (received.supplement != null) {
-                log += "\n${received.supplement}"
-            }
-
-            bridge.service.logWriter?.report(log)
-            bridge.service.notifyError(header)
-        }
-
-        return false
+    override fun protectSocket(fd: Int): Boolean {
+        service.cancelNotification(NOTIFICATION_RECONNECT_ID)
+        return !stopping && service.protect(fd)
     }
 
-    internal fun disconnect() { // use if the user want to normally disconnect
-        kill(false) {
-            sstpClient?.sendLastPacket(SSTP_MESSAGE_TYPE_CALL_DISCONNECT)
-        }
+    override fun trustedCertificates(directory: String) = certificates.load(directory)
+
+    override fun onUntrustedCertificate(der: ByteArray) = certificates.offerDownload(der)
+
+    override fun openTunnel(plan: ByteArray, protocol: String, suite: String): Int {
+        if (stopping) throw PlatformFailure("VPN: Stopped")
+        val current = IPTerminal(service)
+        vpn = current
+        val fd = current.open(plan)
+        observer = NetworkObserver(service, prefs, protocol, suite, current)
+        service.cancelNotification(NOTIFICATION_ERROR_ID)
+        return fd
     }
 
-    internal fun kill(isReconnectionRequested: Boolean, cleanup: (suspend () -> Unit)?) {
-        if (!mutex.tryLock()) return
+    override fun isStopping() = stopping
 
-        bridge.service.scope.launch {
-            observer?.close()
-
-            jobMain?.cancel()
-            cancelClients()
-
-            cleanup?.invoke()
-
-            closeTerminals()
-
-            if (isReconnectionRequested && isReconnectionAvailable) {
-                bridge.service.launchJobReconnect()
-            } else {
-                bridge.service.close()
-            }
-        }
+    override fun endAttempt() {
+        observer?.close()
+        observer = null
+        try { vpn?.close() } catch (_: IOException) { }
+        vpn = null
     }
 
-    private fun cancelClients() {
-        lcpClient?.cancel()
-        papClient?.cancel()
-        chapClient?.cancel()
-        eapClient?.cancel()
-        ipcpClient?.cancel()
-        ipv6cpClient?.cancel()
-        sstpClient?.cancel()
-        pppClient?.cancel()
-        incomingManager?.cancel()
-        outgoingManager?.cancel()
+    fun disconnect() {
+        stopping = true
+        // The Rust loop normally exits on its next poll. A stalled OS DNS
+        // resolver or document provider must not keep the service foregrounded.
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!finished) service.close()
+        }, 1500)
     }
 
-    private fun closeTerminals() {
-        bridge.sslTerminal?.close()
-        bridge.ipTerminal?.close()
+    fun onServiceDestroyed() {
+        stopping = true
     }
 }
