@@ -6,6 +6,7 @@ import android.os.Looper
 import android.view.View
 import android.widget.EditText
 import android.widget.Switch
+import android.widget.TextView
 import kittoku.osc.activity.MainActivity
 import kittoku.osc.preference.appPreferences
 import org.junit.After
@@ -135,6 +136,52 @@ class NativeUiTest {
         settle()
         assertEquals(ACTION_VPN_CONNECT, shadowOf(activity).nextStartedService.action)
         assertEquals("second.example", prefs.getString("HOME_HOSTNAME", ""))
+    }
+
+    @Test fun connectionDetailsFollowLiveStateAndVisibilitySurvivesReconnect() {
+        val toggle = "show_connection_details"
+        fun session(up: Boolean, status: String) {
+            prefs.edit().putBoolean("ROOT_STATE", up).putBoolean("TUNNEL_ESTABLISHED", up)
+                .putString("HOME_STATUS", status).apply()
+            settle()
+        }
+        fun summary() = (view("HOME_STATUS") as TextView).text.toString()
+
+        createProfile()
+        click("home")
+        assertNull(find(toggle))
+        prefs.edit().putBoolean("ROOT_STATE", true).apply()
+        settle()
+        assertNull(find(toggle))
+        val link = """{"ru":true,"protocol":"TLSv1.3","suite":"AES","addresses":["10.0.0.2"],"dns":["10.0.0.1"],"routes":["0.0.0.0/0"],"apps":[]}"""
+        session(true, checkNotNull(NativeClient.status(link.toByteArray())))
+        assertTrue(checked(toggle))
+        assertTrue(summary().contains("IP-адрес  10.0.0.2"))
+        assertTrue(summary().contains("TLSv1.3"))
+        assertFalse(summary().contains("pass word"))
+        click("settings")
+        assertNull(find("HOME_STATUS"))
+        click("home")
+        click(toggle)
+        assertFalse(checked(toggle))
+        assertTrue(checked("power:Дом:1"))
+        assertNull(find("HOME_STATUS"))
+        assertFalse(String(exportProfile(prefs)).contains(toggle))
+        session(true, "10.0.0.3")
+        assertNull(find("HOME_STATUS"))
+        session(false, "VPN permission denied")
+        assertEquals("VPN permission denied", summary())
+        assertNull(find(toggle))
+        controller.recreate()
+        settle()
+        session(true, "10.0.0.4")
+        assertFalse(checked(toggle))
+        assertNull(find("HOME_STATUS"))
+        click(toggle)
+        assertEquals("10.0.0.4", summary())
+        session(false, "")
+        assertNull(find(toggle))
+        assertNull(find("HOME_STATUS"))
     }
 
     @Test fun migrateWorkingCopyByAllSettingsAndKeepBothAccounts() {

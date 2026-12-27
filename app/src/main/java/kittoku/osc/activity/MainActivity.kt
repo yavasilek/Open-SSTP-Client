@@ -184,6 +184,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
             .put("active", prefs.getBoolean(OscPrefKey.ROOT_STATE, false))
             .put("established", prefs.getBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false))
             .put("status", prefs.getString(OscPrefKey.HOME_STATUS, ""))
+            .put("show_connection_details", prefs.getBoolean("show_connection_details", true))
             .put("advanced", prefs.getBoolean("show_advanced_settings", false))
             .put("profiles", JSONArray(profiles.names))
             .put("route", route)

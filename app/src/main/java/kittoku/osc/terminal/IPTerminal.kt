@@ -10,6 +10,10 @@ import java.net.InetAddress
 // This adapter applies that plan to Android's per-session VpnService.Builder.
 internal class IPTerminal(private val service: VpnService) {
     private var tunnel: ParcelFileDescriptor? = null
+    // Initial values for the connected screen until Android reports LinkProperties.
+    val addresses = mutableListOf<String>()
+    val dns = mutableListOf<String>()
+    val routes = mutableListOf<String>()
     val apps = mutableListOf<String>()
     var allow: Boolean? = null
         private set
@@ -17,18 +21,26 @@ internal class IPTerminal(private val service: VpnService) {
     fun open(plan: ByteArray): Int {
         val config = JSONObject(String(plan, Charsets.UTF_8))
         val builder = service.Builder()
-        val addresses = config.getJSONArray("addresses")
-        repeat(addresses.length()) { i ->
-            val item = addresses.getJSONArray(i)
-            val address = InetAddress.getByName(item.getString(0))
-            builder.addAddress(address, item.getInt(1))
+        val assigned = config.getJSONArray("addresses")
+        repeat(assigned.length()) { i ->
+            val item = assigned.getJSONArray(i)
+            val address = item.getString(0)
+            builder.addAddress(InetAddress.getByName(address), item.getInt(1))
+            addresses.add(address)
         }
-        val dns = config.getJSONArray("dns")
-        repeat(dns.length()) { builder.addDnsServer(InetAddress.getByName(dns.getString(it))) }
-        val routes = config.getJSONArray("routes")
-        repeat(routes.length()) { i ->
-            val route = routes.getJSONArray(i)
-            builder.addRoute(route.getString(0), route.getInt(1))
+        val servers = config.getJSONArray("dns")
+        repeat(servers.length()) { i ->
+            val server = servers.getString(i)
+            builder.addDnsServer(InetAddress.getByName(server))
+            dns.add(server)
+        }
+        val prefixes = config.getJSONArray("routes")
+        repeat(prefixes.length()) { i ->
+            val route = prefixes.getJSONArray(i)
+            val address = route.getString(0)
+            val prefix = route.getInt(1)
+            builder.addRoute(address, prefix)
+            routes.add("$address/$prefix")
         }
         config.optJSONObject("apps")?.also { rules ->
             allow = rules.getBoolean("allow")

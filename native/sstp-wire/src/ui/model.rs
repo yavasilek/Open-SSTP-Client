@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 const PAGE_SIZE: usize = 28;
 pub const SAVED: &str = "PROFILE.";
 pub const ADVANCED: &str = "show_advanced_settings";
+const SHOW_DETAILS: &str = "show_connection_details";
 const SELECTED: &str = "ROUTE_SELECTED_APPS";
 
 #[derive(Deserialize, Default)]
@@ -21,6 +22,7 @@ pub struct State {
     pub active: bool,
     pub established: bool,
     pub status: String,
+    pub show_connection_details: bool,
     pub advanced: bool,
     pub profiles: Vec<String>,
     pub selected: String,
@@ -349,12 +351,6 @@ impl State {
                         Control::Open,
                     )],
                 ));
-                if self.connected() && !self.status.is_empty() {
-                    cards.push(Card(
-                        tr("Connection details", "Параметры подключения"),
-                        vec![Row::new("", &self.status, "", Control::Note)],
-                    ));
-                }
                 cards
             }
             "profiles" => {
@@ -408,7 +404,21 @@ impl State {
                         )],
                     ));
                 }
-                if !self.status.is_empty() && !self.connected() && !self.switching {
+                if self.switching {
+                    return cards;
+                }
+                if self.connected() {
+                    let mut rows = vec![Row::new(
+                        SHOW_DETAILS,
+                        tr("Connection details", "Параметры подключения"),
+                        "",
+                        Control::Switch(self.show_connection_details),
+                    )];
+                    if self.show_connection_details && !self.status.is_empty() {
+                        rows.push(Row::new("", &self.status, "", Control::Note));
+                    }
+                    cards.push(Card("", rows));
+                } else if !self.status.is_empty() {
                     cards.push(Card(
                         tr("Connection status", "Состояние подключения"),
                         vec![Row::new("", &self.status, "", Control::Warning)],
@@ -699,6 +709,9 @@ impl State {
                 tr("VPN permission denied", "Доступ к VPN не предоставлен"),
             ),
             ADVANCED => stored(ADVANCED, !self.advanced),
+            SHOW_DETAILS if self.connected() && !self.switching => {
+                stored(SHOW_DETAILS, !self.show_connection_details)
+            }
             "apply" => fields::all()
                 .find(|f| f.key == key)
                 .map(|f| self.apply(f, value))

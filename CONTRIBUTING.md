@@ -76,3 +76,13 @@ Publish the tag as the latest stable GitHub release. The Rust update planner
 uses this fork's GitHub repository ID and the repository name from the release
 URL. It ignores release notes and arbitrary attachment URLs. Android checks the
 archive, package ID, version code, version name and signing certificates.
+
+When a stable release is published, the **Attach Android release assets**
+workflow checks both tagged APKs against the SHA-256 manifest and attaches
+the three files to the release. It downloads each attachment again and compares
+it with the tagged file. It never replaces an existing attachment.
+
+To retry, open **Actions → Attach Android release assets → Run workflow** on
+`main` and supply the full stable tag. A blank tag checks the published
+releases `v1.10.6` and `v1.10.7`. The workflow uses the repository token and
+does not need a signing key.

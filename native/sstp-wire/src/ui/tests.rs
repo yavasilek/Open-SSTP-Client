@@ -11,6 +11,7 @@ fn state(prefs: Value) -> State {
         prefs,
         route: "home".into(),
         sdk: 34,
+        show_connection_details: true,
         ..State::default()
     };
     state.init().unwrap();
@@ -169,6 +170,41 @@ fn only_editor_shows_profile_fields() {
         .iter()
         .flat_map(|c| &c.1)
         .any(|r| matches!(r.action.as_str(), "tile" | "unattended")));
+}
+
+#[test]
+fn home_details_require_a_live_tunnel_and_never_hide_errors() {
+    let mut s = state(json!({}));
+    s.profiles.push("Home".into());
+    s.selected = "Home".into();
+    s.active = true;
+    let key = "show_connection_details";
+    assert_eq!(s.cards("home").len(), 1);
+    assert!(matches!(s.event(key, "", None), Effect::None));
+    s.established = true;
+    s.status = "TLSv1.3".into();
+    let card = &s.cards("home")[1].1;
+    assert_eq!(card[0].action, key);
+    assert_eq!(card[0].control, Control::Switch(true));
+    assert_eq!(card[1].title, "TLSv1.3");
+    assert_eq!(card[1].control, Control::Note);
+    assert!(!s
+        .cards("settings")
+        .iter()
+        .flat_map(|c| &c.1)
+        .any(|r| r.title == s.status));
+    assert_eq!(store(s.event(key, "", None)), json!({(key):false}));
+    s.show_connection_details = false;
+    let hidden = &s.cards("home")[1].1;
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(hidden[0].control, Control::Switch(false));
+    assert_eq!(store(s.event(key, "", None)), json!({(key):true}));
+    s.switching = true;
+    assert_eq!(s.cards("home").len(), 1);
+    s.switching = false;
+    s.established = false;
+    s.status = "VPN permission denied".into();
+    assert_eq!(s.cards("home")[1].1[0].control, Control::Warning);
 }
 
 #[test]

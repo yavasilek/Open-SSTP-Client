@@ -13,7 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kittoku.osc.service.SstpVpnService
 import kittoku.osc.preference.OscPrefKey
-import kittoku.osc.preference.accessor.setStringPrefValue
+import java.util.Locale
 
 
 internal class NetworkObserver(
@@ -28,8 +28,6 @@ internal class NetworkObserver(
     private val callback: ConnectivityManager.NetworkCallback
 
     init {
-        wipeStatus()
-
         val request = NetworkRequest.Builder().let {
             it.addTransportType(NetworkCapabilities.TRANSPORT_VPN)
             it.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -51,38 +49,37 @@ internal class NetworkObserver(
             }
         }
 
-        manager.registerNetworkCallback(request, callback)
-        prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, true).apply()
-    }
-
-    @Synchronized
-    private fun updateSummary(properties: LinkProperties) {
-        if (closed) return
-        val link = JSONObject()
-            .put("protocol", protocol)
-            .put("suite", suite)
-            .put("addresses", JSONArray(properties.linkAddresses.mapNotNull { it.address.hostAddress }))
-            .put("dns", JSONArray(properties.dnsServers.mapNotNull { it.hostAddress }))
-            .put("routes", JSONArray(properties.routes.map { it.toString() }))
-            .put("allow", vpn.allow)
-            .put("apps", JSONArray(vpn.apps))
-        NativeClient.status(link.toString().toByteArray())?.let {
-            setStringPrefValue(it, OscPrefKey.HOME_STATUS, prefs)
+        synchronized(this) {
+            manager.registerNetworkCallback(request, callback)
+            updateSummary(null)
         }
     }
 
-    private fun wipeStatus() {
-        setStringPrefValue("", OscPrefKey.HOME_STATUS, prefs)
+    @Synchronized
+    private fun updateSummary(properties: LinkProperties?) {
+        if (closed) return
+        val link = JSONObject()
+            .put("ru", Locale.getDefault().language == "ru")
+            .put("protocol", protocol)
+            .put("suite", suite)
+            .put("addresses", JSONArray(properties?.linkAddresses?.mapNotNull { it.address.hostAddress } ?: vpn.addresses))
+            .put("dns", JSONArray(properties?.dnsServers?.mapNotNull { it.hostAddress } ?: vpn.dns))
+            .put("routes", JSONArray(properties?.routes?.map { it.toString() } ?: vpn.routes))
+            .put("allow", vpn.allow)
+            .put("apps", JSONArray(vpn.apps))
+        // Publish the state and summary together so details never appear as an error.
+        prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, true)
+            .putString(OscPrefKey.HOME_STATUS, NativeClient.status(link.toString().toByteArray()))
+            .apply()
     }
 
     @Synchronized
     internal fun close() {
         closed = true
-        prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false).apply()
+        prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false)
+            .remove(OscPrefKey.HOME_STATUS).apply()
         try {
             manager.unregisterNetworkCallback(callback)
         } catch (_: IllegalArgumentException) {} // already unregistered
-
-        wipeStatus()
     }
 }
