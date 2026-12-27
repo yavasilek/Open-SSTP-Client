@@ -1,71 +1,39 @@
-# Open SSTP Client for Android <img src="https://github.com/kittoku/Open-SSTP-Client/raw/main/images/icon.png" height="40">
-This is an open-sourced Secure Socket Tunneling Protocol (MS-SSTP) client for Android, developed for accessing to 
-[VPN Azure Cloud](https://www.vpnazure.net/) (or [SoftEther VPN Server](https://www.softether.org/)). 
-So no test with other servers is done. Its behavior may be still unstable.
+# Open SSTP Client для Android
 
-## Installation
-You can download and install the latest version via [Google Play](https://play.google.com/store/apps/details?id=kittoku.osc).
-Some of previous versions are released as apk file on [the releases page](https://github.com/kittoku/Open-SSTP-Client/releases).
+**Open SSTP Client** — VPN-клиент для Android на основе [kittoku/Open-SSTP-Client](https://github.com/kittoku/Open-SSTP-Client) [версии 1.10.3](https://github.com/yavasilek/Open-SSTP-Client/tree/5f97511c3afff7dcf76b763882e0e29207ad1a36). Автор оригинала — [KOBAYASHI Ittoku](https://github.com/kittoku). Этот форк развивается независимо и сохраняет [лицензию MIT](LICENSE).
 
-## Usage
-Enter `Host`, `Username` and `Password` preferences and turn the switch on. If a key icon gets to show on 
-the right side of the status bar, establishing a VPN connection has been succeeded. To disconnect 
-the connection, turn the switch off in the home tab or tap the notification. You can save/load the 
-profile from the upper-right option menu.  
-<br>
-<img src="images/example_home.png" width=20%>
-<img src="images/example_setting_1.png" width=20%>
-<img src="images/example_setting_2.png" width=20%>
-<img src="images/example_tile.png" width=20%>
+В ветке [`rust-android`](https://github.com/yavasilek/Open-SSTP-Client/tree/rust-android) сетевое ядро, управление профилями и интерфейс переписаны на **Rust**. Можно подключиться к SSTP-серверу на домашнем роутере и направить через него весь IPv4-трафик или только трафик выбранных приложений. Включать и выключать VPN можно прямо из шторки Android.
 
+В `main` пока остаётся исходный код клиента 1.10.3. [Инструкция по подключению и настройке Keenetic](https://github.com/yavasilek/Open-SSTP-Client/tree/rust-android#интерфейс-на-rust).
 
-## Setting tab
-Some settings to be noted are written below:
+## Скачать версию на Rust
 
-### Specify Trusted Certificates (SSL Layer)
-If you choose a certain directory, the client uses ONLY certificates in the directory, but the default 
-certificate store. I made this option for debugging.  
-  
-This preference is displayed as `Add Trusted Certificates` in v1.7.0 or older.
+[Тестовая сборка 1.10.4-rc5](https://github.com/yavasilek/Open-SSTP-Client/releases/tag/v1.10.4-rc5) для Android 6 и новее. Выберите один APK.
 
-### PPP Network Protocol
-You can choose what network protocol PPP layer tries enabling. Remember, IPv6 option just gives the device 
-a link local address, never guarantees that you can communicate perfectly with IPv6 protocol.
+| Сборка | Для каких устройств |
+| --- | --- |
+| [ARM64 · 1,09 МБ](https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client/391475122aa3351bf6a4fb5a2b498c8747b3a4db/downloads/Open-SSTP-1.10.4-rc5-arm64.apk) | Смартфоны с 64-разрядной версией Android на процессоре ARM |
+| [Универсальная · 3,45 МБ](https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client/391475122aa3351bf6a4fb5a2b498c8747b3a4db/downloads/Open-SSTP-1.10.4-rc5.apk) | ARM и x86, включая 32-битные устройства. Подойдёт, если вы не знаете архитектуру телефона |
 
-### Custom DNS Server Address
-You can specify DNS server to use in this option. Packets associated with this address is routed to 
-the VPN tunnel. If you specify a IPv4(v6) address and disable IPv4(v6) network,
-domain names possibly cannot be resolved.
+[Контрольные суммы SHA-256](https://github.com/yavasilek/Open-SSTP-Client/blob/v1.10.4-rc5/downloads/SHA256SUMS-1.10.4-rc5.txt) · [Сборка из исходников](https://github.com/yavasilek/Open-SSTP-Client/blob/rust-android/CONTRIBUTING.md#building-the-android-app)
 
-### Enable App-Based Rule
-With `Select Allowed/Disallowed Apps` option, you can specify the apps which can/cannot use the VPN tunnel.
-Even allowed apps cannot use the VPN tunnel if their routes are not on the routing table.
-So when you use this option, enabling `Add Default Route` option is recommended.
+RC5 подписана тем же тестовым ключом, что и RC4. Обновление можно установить поверх RC4. У версии из Google Play может быть другая подпись. Перед удалением приложения сохраните профиль в безопасном месте. **В экспортированном JSON пароль записан открытым текстом.**
 
+<img alt="Главная" src="https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client/391475122aa3351bf6a4fb5a2b498c8747b3a4db/images/rust-home.png" width="29%"> <img alt="Настройки" src="https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client/391475122aa3351bf6a4fb5a2b498c8747b3a4db/images/rust-settings.png" width="29%"> <img alt="Профили" src="https://raw.githubusercontent.com/yavasilek/Open-SSTP-Client/391475122aa3351bf6a4fb5a2b498c8747b3a4db/images/rust-profiles.png" width="29%">
 
-## Notice
-* `Host` preference can also contain IP address, but cannot include a port number. You can configure it in
-the setting tab.
+## Что изменилось
 
-* Your device needs to install a self-signed certificate and
- disable `Verify Hostname` option to access to a server using it
- 
-* A server must enable DHCP
- 
-* Only **PAP** and **MS-CHAPv2** authentication protocols can be enabled. No EAP. 
- 
-## Debugging
-It is almost impossible that I can debug a problem caused in any environments but my own. In a networking
-app, there are many possible reasons to cause the problem and I cannot identify the real one unless the 
-problem can be reproduced in my environment.
+- **Сетевое ядро на Rust** обрабатывает SSTP, PPP, аутентификацию PAP, MS-CHAPv2 и EAP-MSCHAPv2, маршрутизацию и переподключение.
+- Библиотека [rustls](https://github.com/rustls/rustls) обеспечивает поддержку **TLS 1.2 и 1.3**. Клиент проверяет цепочку сертификатов и по умолчанию сверяет имя VPN-сервера с сертификатом.
+- Rust создаёт **интерфейс** из стандартных элементов Android через JNI. Добавлены русский язык, светлая и тёмная темы, поиск приложений, меню расширенных настроек и плитка VPN.
+- Сохранена совместимость с **JSON-профилями** исходного клиента. При импорте применяются значения из файла.
 
-So it is strongly encouraged that you should debug by yourself. With `Select Cipher Suites` option, this client tries 
-to use `TLS_RSA_WITH_AES_128_CBC_SHA` or `TLS_RSA_WITH_AES_256_CBC_SHA` as a cipher suite so that you 
-can decrypt and investigate packets with software like WireShark. I think there can be a similar app for 
-Android. Don't forget the great software, Android Studio and its emulator (v^ー°)
+Kotlin связывает Rust с Android. Он отвечает за жизненный цикл приложения и VPN-службы, разрешения, доступ к сертификатам и файлам, уведомления и работу системной плитки.
 
-I don't have Windows Server OS. So I don't officially support accessing to it, but there is a
- successful case. See [this issue](https://github.com/kittoku/Open-SSTP-Client/issues/8#issuecomment-590241322).
+## Происхождение и лицензия
 
-## License
-Licensed under MIT. Be sure you use this software at your own risk. 
+- [Документация исходного клиента 1.10.3](https://github.com/yavasilek/Open-SSTP-Client/blob/5f97511c3afff7dcf76b763882e0e29207ad1a36/README.md)
+- [Исходный репозиторий kittoku/Open-SSTP-Client](https://github.com/kittoku/Open-SSTP-Client) · [Участники проекта](CONTRIBUTORS.md)
+- [Версия на Rust от yavasilek](https://github.com/yavasilek/Open-SSTP-Client/tree/rust-android)
+
+[MIT License](LICENSE) · Copyright (c) 2019 KOBAYASHI Ittoku
