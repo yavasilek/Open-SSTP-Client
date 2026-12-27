@@ -558,7 +558,7 @@ impl State {
             "tile" => Effect::Command("tile", String::new()),
             "project" => Effect::Command(
                 "url",
-                "https://github.com/yavasilek/Open-SSTP-Client/tree/rust-android".into(),
+                "https://github.com/yavasilek/Open-SSTP-Client".into(),
             ),
             "import" => Effect::Command("import", String::new()),
             "export" => {

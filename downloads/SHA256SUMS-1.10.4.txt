@@ -1,0 +1,2 @@
+9b0cace3d526b44b3805db1da94f67d39c24f9433264cfd33b7330bfd3e132e1  Open-SSTP-1.10.4.apk
+edc1d8dad93d4842b049f4d0f502f2e21c97ab480401f1f9f8ac7cf2fa5fff1c  Open-SSTP-1.10.4-arm64.apk
