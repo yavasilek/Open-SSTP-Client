@@ -3,6 +3,7 @@
 use crate::{
     config::Network,
     tls::{self, Tls},
+    traffic::Meter,
     transport,
     tunnel::Tunnel,
     Result,
@@ -12,6 +13,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     os::fd::{AsRawFd, RawFd},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -61,6 +63,7 @@ fn blocked(e: &io::Error) -> bool {
 
 struct Interface {
     tun: Tunnel,
+    meter: Arc<Meter>,
     mtu: usize,
     ipv4: bool,
     ipv6: bool,
@@ -126,6 +129,7 @@ impl Channel {
         }
         self.interface = Some(Interface {
             tun: Tunnel::duplicate(fd)?,
+            meter: Meter::start(),
             mtu,
             ipv4: plan.addresses.iter().any(|(ip, _)| ip.is_ipv4()),
             ipv6: plan.addresses.iter().any(|(ip, _)| ip.is_ipv6()),
@@ -138,11 +142,10 @@ impl Channel {
     }
 
     pub fn deliver(&mut self, packet: &[u8]) -> Result<()> {
-        self.interface
-            .as_mut()
-            .ok_or("IP: Missing tunnel")?
-            .tun
-            .write(packet)
+        let iface = self.interface.as_mut().ok_or("IP: Missing tunnel")?;
+        iface.tun.write(packet)?;
+        iface.meter.received(packet.len());
+        Ok(())
     }
 
     fn flush_tls(&mut self) -> Result<()> {
@@ -277,13 +280,15 @@ impl Channel {
                 };
             }
         }
-        if outgoing {
-            let iface = self.interface.as_mut().ok_or("IP: Missing tunnel")?;
+        if let Some(iface) = self.interface.as_mut().filter(|_| outgoing) {
             let mut frame = [0; 2008];
             if let Some(n) = iface.tun.read_ready(&mut frame[8..8 + iface.mtu])? {
                 let packet = &mut frame[..8 + n];
                 if transport::wrap_ip(packet, iface.ipv4, iface.ipv6)? {
                     self.send(packet, platform)?;
+                    if let Some(iface) = &self.interface {
+                        iface.meter.sent(n);
+                    }
                 }
             }
         }

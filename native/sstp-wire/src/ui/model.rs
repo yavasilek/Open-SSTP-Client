@@ -8,6 +8,7 @@ const PAGE_SIZE: usize = 28;
 pub const SAVED: &str = "PROFILE.";
 pub const ADVANCED: &str = "show_advanced_settings";
 const SHOW_DETAILS: &str = "show_connection_details";
+const LOOKUP_IP: &str = "lookup_public_ip";
 const SELECTED: &str = "ROUTE_SELECTED_APPS";
 
 #[derive(Deserialize, Default)]
@@ -23,6 +24,7 @@ pub struct State {
     pub established: bool,
     pub status: String,
     pub show_connection_details: bool,
+    pub lookup_public_ip: bool,
     pub advanced: bool,
     pub profiles: Vec<String>,
     pub selected: String,
@@ -292,6 +294,18 @@ impl State {
                         )],
                     ));
                 }
+                cards.push(Card(
+                    tr("Home", "Главная"),
+                    vec![Row::new(
+                        LOOKUP_IP,
+                        tr("Show public IP", "Показывать внешний IP"),
+                        tr(
+                            "Check via ipify over the VPN when details are visible",
+                            "Запрос к ipify через VPN, когда параметры видны",
+                        ),
+                        Control::Switch(self.lookup_public_ip),
+                    )],
+                ));
                 let mut updates = vec![Row::new(
                     "automatic",
                     tr("Automatic updates", "Автообновление"),
@@ -709,6 +723,7 @@ impl State {
                 tr("VPN permission denied", "Доступ к VPN не предоставлен"),
             ),
             ADVANCED => stored(ADVANCED, !self.advanced),
+            LOOKUP_IP => stored(LOOKUP_IP, !self.lookup_public_ip),
             SHOW_DETAILS if self.connected() && !self.switching => {
                 stored(SHOW_DETAILS, !self.show_connection_details)
             }

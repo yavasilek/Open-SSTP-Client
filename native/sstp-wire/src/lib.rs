@@ -12,6 +12,7 @@ mod tests;
 mod tls;
 #[cfg(test)]
 mod tls_tests;
+mod traffic;
 mod transport;
 mod tunnel;
 mod ui;

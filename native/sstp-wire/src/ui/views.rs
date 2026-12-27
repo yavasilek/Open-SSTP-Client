@@ -276,10 +276,71 @@ impl<'j> Ui<'_, 'j> {
         self.add(parent, &line, FILL, WRAP)
     }
 
+    fn metric(&mut self, key: &str, size: f32, bold: bool) -> Result<Local<'j>> {
+        let label = self.label("", size, WHITE, bold)?;
+        self.tag(&label, key)?;
+        Ok(label)
+    }
+
+    fn reading(&mut self, panel: &JObject, title: &str, key: &str) -> Result<()> {
+        let row = self.stack(false)?;
+        let label = self.label(title, 14., 0xbcebe2, false)?;
+        self.add(&row, &label, WRAP, WRAP)?;
+        self.space(&row, 8, 1)?;
+        let value = self.metric(key, 14., true)?;
+        self.int(&value, "setGravity", 0x800005 | CENTER_Y)?; // END
+        self.stretch(&row, &value, false)?;
+        self.add(panel, &row, FILL, WRAP)
+    }
+
+    fn traffic(&mut self, panel: &JObject) -> Result<()> {
+        if self.state.lookup_public_ip {
+            self.space(panel, 1, 10)?;
+            self.reading(panel, self.state.tr("Public IP", "Внешний IP"), "public_ip")?;
+        }
+        self.space(panel, 1, 12)?;
+        let divider = self.widget("android/view/View")?;
+        self.surface_color(&divider, 0x35887a)?;
+        self.add(panel, &divider, FILL, 1)?;
+        self.space(panel, 1, 11)?;
+        let columns = self.stack(false)?;
+        for (title, speed, volume) in [
+            (
+                self.state.tr("↓ Download", "↓ Приём"),
+                "rx_rate",
+                "rx_bytes",
+            ),
+            (
+                self.state.tr("↑ Upload", "↑ Передача"),
+                "tx_rate",
+                "tx_bytes",
+            ),
+        ] {
+            let column = self.stack(true)?;
+            let label = self.label(title, 13., 0x8bedd9, true)?;
+            self.add(&column, &label, FILL, WRAP)?;
+            self.space(&column, 1, 2)?;
+            let rate = self.metric(speed, 17., true)?;
+            self.add(&column, &rate, FILL, WRAP)?;
+            let size = self.metric(volume, 14., false)?;
+            self.add(&column, &size, FILL, WRAP)?;
+            self.stretch(&columns, &column, false)?;
+        }
+        self.add(panel, &columns, FILL, WRAP)?;
+        self.space(panel, 1, 12)?;
+        self.reading(
+            panel,
+            self.state.tr("Total traffic", "Всего трафика"),
+            "total_bytes",
+        )
+    }
+
     fn banner(&mut self, content: &JObject) -> Result<()> {
-        let hero = self.stack(false)?;
+        let panel = self.stack(true)?;
+        let live =
+            self.state.connected() && !self.state.switching && self.state.show_connection_details;
         self.round(
-            &hero,
+            &panel,
             if self.state.connected() {
                 0x006556
             } else {
@@ -287,7 +348,8 @@ impl<'j> Ui<'_, 'j> {
             },
             22,
         )?;
-        self.pad(&hero, 20, 23)?;
+        self.pad(&panel, 20, if live { 16 } else { 23 })?;
+        let hero = self.stack(false)?;
         let labels = self.stack(true)?;
         let title = self.label(self.state.headline(), 23., WHITE, true)?;
         let subtitle = if self.state.profiles.is_empty() {
@@ -305,8 +367,17 @@ impl<'j> Ui<'_, 'j> {
         let desc = self.label(&subtitle, 14., 0xc2e8e6, false)?;
         self.int(&desc, "setMaxLines", 2)?;
         let badge = self.label("SSTP  /  VPN", 12., 0x8bedd9, true)?;
-        self.add(&labels, &badge, FILL, WRAP)?;
-        self.space(&labels, 1, 12)?;
+        if live {
+            let top = self.stack(false)?;
+            self.stretch(&top, &badge, false)?;
+            let time = self.metric("elapsed", 15., true)?;
+            self.add(&top, &time, WRAP, WRAP)?;
+            self.add(&panel, &top, FILL, WRAP)?;
+            self.space(&panel, 1, 7)?;
+        } else {
+            self.add(&labels, &badge, FILL, WRAP)?;
+            self.space(&labels, 1, 12)?;
+        }
         self.add(&labels, &title, FILL, WRAP)?;
         self.space(&labels, 1, 3)?;
         self.add(&labels, &desc, FILL, WRAP)?;
@@ -314,7 +385,11 @@ impl<'j> Ui<'_, 'j> {
         self.space(&hero, 8, 1)?;
         let shield = self.image(0, 0x8bedd9)?;
         self.add(&hero, &shield, 42, 42)?;
-        self.add(content, &hero, FILL, WRAP)
+        self.add(&panel, &hero, FILL, WRAP)?;
+        if live {
+            self.traffic(&panel)?;
+        }
+        self.add(content, &panel, FILL, WRAP)
     }
 
     fn toolbar(&mut self, root: &JObject, route: &str) -> Result<()> {

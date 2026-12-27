@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kittoku.osc.service.SstpVpnService
 import kittoku.osc.preference.OscPrefKey
+import java.net.InetAddress
 import java.util.Locale
 
 
@@ -26,6 +27,8 @@ internal class NetworkObserver(
     @Volatile private var closed = false
     private val manager = service.getSystemService(ConnectivityManager::class.java)
     private val callback: ConnectivityManager.NetworkCallback
+    private val live = LiveConnection()
+    private val assigned = vpn.addresses.map { InetAddress.getByName(it) }
 
     init {
         val request = NetworkRequest.Builder().let {
@@ -39,25 +42,39 @@ internal class NetworkObserver(
             override fun onAvailable(network: Network) {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                     manager.getLinkProperties(network)?.also {
-                        updateSummary(it)
+                        observe(network, it)
                     }
                 }
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                updateSummary(linkProperties)
+                observe(network, linkProperties)
+            }
+
+            override fun onLost(network: Network) {
+                synchronized(this@NetworkObserver) { live.lost(network) }
             }
         }
 
         synchronized(this) {
             manager.registerNetworkCallback(request, callback)
+            LiveConnection.current.set(live)
             updateSummary(null)
         }
     }
 
     @Synchronized
-    private fun updateSummary(properties: LinkProperties?) {
+    private fun observe(network: Network, properties: LinkProperties) {
         if (closed) return
+        if (properties.linkAddresses.none { it.address in assigned }) {
+            live.lost(network)
+            return
+        }
+        live.bind(network, properties)
+        updateSummary(properties)
+    }
+
+    private fun updateSummary(properties: LinkProperties?) {
         val link = JSONObject()
             .put("ru", Locale.getDefault().language == "ru")
             .put("protocol", protocol)
@@ -76,6 +93,7 @@ internal class NetworkObserver(
     @Synchronized
     internal fun close() {
         closed = true
+        LiveConnection.current.compareAndSet(live, null)
         prefs.edit().putBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false)
             .remove(OscPrefKey.HOME_STATUS).apply()
         try {

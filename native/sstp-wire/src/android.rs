@@ -375,6 +375,43 @@ pub extern "system" fn Java_kittoku_osc_io_NativeClient_status(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_traffic(
+    mut env: JNIEnv,
+    _class: JObject,
+    elapsed_ms: jni::sys::jlong,
+    ru: jni::sys::jboolean,
+) -> jni::sys::jobjectArray {
+    let fields = crate::traffic::display(elapsed_ms.max(0) as u64, ru != 0);
+    let Ok(values) = env.new_object_array(fields.len() as i32, "java/lang/String", JObject::null())
+    else {
+        return std::ptr::null_mut();
+    };
+    for (i, field) in fields.iter().enumerate() {
+        if env
+            .new_string(field)
+            .and_then(|s| env.set_object_array_element(&values, i as i32, s))
+            .is_err()
+        {
+            return std::ptr::null_mut();
+        }
+    }
+    values.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_kittoku_osc_io_NativeClient_publicIp(
+    env: JNIEnv,
+    _class: JObject,
+    data: JByteArray,
+) -> jstring {
+    input(&env, data)
+        .ok()
+        .and_then(|raw| crate::status::public_ip(&raw))
+        .and_then(|ip| env.new_string(ip).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_kittoku_osc_io_NativeClient_updatePlan(
     mut env: JNIEnv,
     _class: JObject,

@@ -1,5 +1,35 @@
 use crate::Result;
 use serde::Deserialize;
+use std::net::IpAddr;
+
+// The lookup is untrusted text. Never render an error page, hostname or
+// private tunnel address as the VPN's public exit address.
+pub fn public_ip(response: &[u8]) -> Option<String> {
+    let ip = std::str::from_utf8(response)
+        .ok()?
+        .trim()
+        .parse::<IpAddr>()
+        .ok()?
+        .to_canonical();
+    let valid = match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a != 0
+                && a < 224
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_private()
+                && !v4.is_documentation()
+                && !(a == 100 && (64..128).contains(&b))
+                && !(a == 198 && (18..=19).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            let [a, b, ..] = v6.segments();
+            (0x2000..0x4000).contains(&a) && (a, b) != (0x2001, 0xdb8)
+        }
+    };
+    valid.then(|| ip.to_string())
+}
 
 #[derive(Deserialize)]
 struct Link {
@@ -55,6 +85,29 @@ pub fn summary(data: &[u8]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_accepts_a_single_public_ip_literal() {
+        assert_eq!(public_ip(b"8.8.8.8\n").as_deref(), Some("8.8.8.8"));
+        assert_eq!(
+            public_ip(b"2606:4700:4700::1111").as_deref(),
+            Some("2606:4700:4700::1111")
+        );
+        for data in [
+            "",
+            "8.8.8.8\nother",
+            "<html>",
+            "localhost",
+            "10.1.1.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "fe80::1",
+            "::1",
+            "::ffff:192.168.1.1",
+        ] {
+            assert_eq!(public_ip(data.as_bytes()), None, "{data}");
+        }
+    }
     #[test]
     fn summary_uses_live_link_and_active_app_policy() {
         let result = summary(br#"{"protocol":"TLSv1.3","suite":"A","addresses":["172.16.0.2"],"dns":[],"routes":["0.0.0.0/0"],"allow":false,"apps":["Example"]}"#).unwrap();

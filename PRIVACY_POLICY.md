@@ -13,6 +13,18 @@ See the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privac
 The system package installer receives a verified APK when you choose to install it
 or enable automatic installation on supported Android versions.
 
+From 1.10.8, **Settings → Home → Show public IP** is enabled by default.
+When Home shows connection details and the VPN has a default route, the app
+requests the public IP from [ipify](https://www.ipify.org/) over HTTPS using
+the VPN network (`api.ipify.org` for IPv4 or `api6.ipify.org` for IPv6).
+The service sees the VPN exit address and standard HTTP request headers.
+No profiles, credentials, traffic counters or logs are sent to ipify.
+The result is kept in memory for the current connection. A failed request may
+be retried once after 30 seconds while the details are visible. Turn off
+**Show public IP** to prevent requests and keep local traffic statistics.
+The app calculates session duration, upload and download rates and byte totals
+on the device and does not retain a history of these measurements.
+
 The policy below is preserved for the original upstream application.
 
 ## Privacy Policy

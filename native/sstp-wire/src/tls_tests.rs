@@ -271,6 +271,7 @@ fn native_loop_moves_tun_datagrams_in_both_directions() {
         .unwrap();
     let network = cfg.network([10, 0, 0, 2], [10, 0, 0, 1], [0; 8]).unwrap();
     channel.activate(tun.as_raw_fd(), &network).unwrap();
+    assert_eq!(crate::traffic::display(0, false)[5], "0 B");
     let mut packet = [0; 20];
     packet[0] = 0x45;
     packet[3] = 20;
@@ -283,9 +284,19 @@ fn native_loop_moves_tun_datagrams_in_both_directions() {
         assert!(n >= 0 && start.elapsed() < Duration::from_secs(3));
         offset += n as usize;
     }
+    assert_eq!(
+        crate::traffic::display(1000, false)[3..],
+        ["0 B", "20 B", "20 B"]
+    );
     channel.deliver(&buf[8..]).unwrap();
+    assert_eq!(
+        crate::traffic::display(2000, false)[3..],
+        ["20 B", "20 B", "40 B"]
+    );
     let mut delivered = [0; 20];
     assert_eq!(device.recv(&mut delivered).unwrap(), 20);
     assert_eq!(delivered, packet);
+    drop(channel);
+    assert_eq!(crate::traffic::display(3000, false)[5], "0 B");
     assert_eq!(server.join().unwrap().as_deref(), Some("router.test"));
 }

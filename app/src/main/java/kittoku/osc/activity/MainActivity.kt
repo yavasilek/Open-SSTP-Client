@@ -23,6 +23,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnLayout
@@ -30,6 +31,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kittoku.osc.BuildConfig
 import kittoku.osc.R
+import kittoku.osc.control.LiveConnection
 import kittoku.osc.io.NativeClient
 import kittoku.osc.preference.OscPrefKey
 import kittoku.osc.preference.appPreferences
@@ -78,6 +80,30 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
     private val render = Runnable {
         needsRefresh = false
         if (started && !isFinishing && !isDestroyed) event("render")
+    }
+
+    // Update just the visible labels. Never redraw a profile list, move focus
+    // or write preferences on the one-second timer.
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!started || route != "home" || isFinishing || isDestroyed) return
+            val content = scroll ?: return
+            val time = content.findViewWithTag<TextView>("elapsed") ?: return
+            val live = LiveConnection.current.get()
+            val fields = NativeClient.traffic(live?.elapsedMs ?: 0L, Locale.getDefault().language == "ru")
+            fun show(label: TextView, value: String) {
+                if (label.text != value) label.text = value
+            }
+            show(time, fields[0])
+            val tags = arrayOf("rx_rate", "tx_rate", "rx_bytes", "tx_bytes", "total_bytes")
+            tags.forEachIndexed { i, key ->
+                content.findViewWithTag<TextView>(key)?.let { show(it, fields[i + 1]) }
+            }
+            content.findViewWithTag<TextView>("public_ip")?.let { show(it, live?.publicIp() ?: "—") }
+            // Keep the next tick aligned with the tunnel's clock even if a
+            // frame was delayed or Home reopened partway through a second.
+            handler.postDelayed(this, 1000L - (live?.elapsedMs ?: 0L) % 1000L)
+        }
     }
 
     private external fun nativeUi(action: String, value: String, snapshot: ByteArray)
@@ -133,6 +159,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         started = false
         prefs.unregisterOnSharedPreferenceChangeListener(this)
         handler.removeCallbacks(render)
+        handler.removeCallbacks(tick)
         needsRefresh = false
         super.onStop()
     }
@@ -185,6 +212,7 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
             .put("established", prefs.getBoolean(OscPrefKey.TUNNEL_ESTABLISHED, false))
             .put("status", prefs.getString(OscPrefKey.HOME_STATUS, ""))
             .put("show_connection_details", prefs.getBoolean("show_connection_details", true))
+            .put("lookup_public_ip", prefs.getBoolean("lookup_public_ip", true))
             .put("advanced", prefs.getBoolean("show_advanced_settings", false))
             .put("profiles", JSONArray(profiles.names))
             .put("route", route)
@@ -248,6 +276,8 @@ class MainActivity : Activity(), View.OnClickListener, DialogInterface.OnClickLi
         initialY = 0
         route = page
         scroll = content
+        handler.removeCallbacks(tick)
+        if (page == "home") tick.run()
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)

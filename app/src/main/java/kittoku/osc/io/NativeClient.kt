@@ -27,5 +27,7 @@ internal object NativeClient {
     external fun exportProfile(preferences: ByteArray): ByteArray
     external fun validate(preferences: ByteArray): String?
     external fun status(link: ByteArray): String?
+    external fun traffic(elapsedMs: Long, ru: Boolean): Array<String>
+    external fun publicIp(response: ByteArray): String?
     external fun run(platform: NativePlatform, preferences: ByteArray): String?
 }

@@ -8,6 +8,7 @@ import android.widget.EditText
 import android.widget.Switch
 import android.widget.TextView
 import kittoku.osc.activity.MainActivity
+import kittoku.osc.control.LiveConnection
 import kittoku.osc.preference.appPreferences
 import org.junit.After
 import org.junit.Assert.*
@@ -158,12 +159,17 @@ class NativeUiTest {
         assertTrue(checked(toggle))
         assertTrue(summary().contains("IP-адрес  10.0.0.2"))
         assertTrue(summary().contains("TLSv1.3"))
+        assertEquals("00:00:00", (view("elapsed") as TextView).text)
+        assertEquals("0 Б", (view("total_bytes") as TextView).text)
+        assertEquals("—", (view("public_ip") as TextView).text)
         assertFalse(summary().contains("pass word"))
         click("settings")
         assertNull(find("HOME_STATUS"))
         click("home")
         click(toggle)
         assertFalse(checked(toggle))
+        assertNull(find("elapsed"))
+        assertNull(find("public_ip"))
         assertTrue(checked("power:Дом:1"))
         assertNull(find("HOME_STATUS"))
         assertFalse(String(exportProfile(prefs)).contains(toggle))
@@ -182,6 +188,39 @@ class NativeUiTest {
         session(false, "")
         assertNull(find(toggle))
         assertNull(find("HOME_STATUS"))
+        assertNull(find("rx_rate"))
+    }
+
+    @Test fun timerOnlyUpdatesVisibleLabelsAndIpLookupIsOptional() {
+        val session = LiveConnection()
+        LiveConnection.current.set(session)
+        try {
+            val main = shadowOf(Looper.getMainLooper())
+            // The service can establish a tunnel before the first UI frame.
+            main.idleFor(java.time.Duration.ofMillis(650))
+            prefs.edit().putBoolean("ROOT_STATE", true).putBoolean("TUNNEL_ESTABLISHED", true).apply()
+            settle()
+            val timer = view("elapsed") as TextView
+            main.idleFor(java.time.Duration.ofMillis(1500))
+            assertSame(timer, view("elapsed"))
+            assertEquals("00:00:02", timer.text.toString())
+            assertEquals("0 бит/с", (view("rx_rate") as TextView).text)
+            assertEquals("0 бит/с", (view("tx_rate") as TextView).text)
+            click("settings")
+            assertNull(find("elapsed"))
+            assertTrue(checked("lookup_public_ip"))
+            click("lookup_public_ip")
+            main.idleFor(java.time.Duration.ofSeconds(2))
+            assertEquals("00:00:02", timer.text.toString())
+            click("home")
+            assertNull(find("public_ip"))
+            assertEquals("00:00:04", (view("elapsed") as TextView).text)
+            assertNotNull(find("rx_bytes"))
+            assertNotNull(find("tx_bytes"))
+            assertFalse(String(exportProfile(prefs)).contains("lookup_public_ip"))
+        } finally {
+            LiveConnection.current.compareAndSet(session, null)
+        }
     }
 
     @Test fun migrateWorkingCopyByAllSettingsAndKeepBothAccounts() {
