@@ -142,28 +142,36 @@ impl Signal {
         Ok(())
     }
     pub fn handover(&self) -> Result<bool> {
+        self.handover_with_poll(Duration::from_secs(30))
+    }
+    fn handover_with_poll(&self, poll_interval: Duration) -> Result<bool> {
         let mut retry = false;
-        let start = Instant::now();
         loop {
             let offline = {
                 let mut state = self.paths.lock().map_err(|_| ERROR)?;
-                if !state.changed {
-                    return Ok(retry && !self.stopped());
+                if self.stopped() {
+                    return Ok(false);
                 }
-                state.changed = false;
-                let mut bytes = [0u8; 8];
-                // SAFETY: a valid writable buffer, one reader, nonblocking descriptor.
-                while unsafe { libc::read(self.fd(), bytes.as_mut_ptr().cast(), 8) } > 0 {}
-                state.networks.is_empty()
+                if state.changed {
+                    retry = true;
+                    state.changed = false;
+                    let mut bytes = [0u8; 8];
+                    // SAFETY: a valid writable buffer, one reader, nonblocking descriptor.
+                    while unsafe { libc::read(self.fd(), bytes.as_mut_ptr().cast(), 8) } > 0 {}
+                }
+                // After observing a validated path, do not reopen sockets until
+                // a replacement exists. A timer is not evidence of connectivity.
+                state.initialized && state.networks.is_empty()
             };
             if self.stopped() {
                 return Ok(false);
             }
-            retry = true;
             if !offline {
-                return Ok(true);
+                return Ok(retry);
             }
-            self.wait(Duration::from_secs(30).saturating_sub(start.elapsed()))?;
+            // Wake on path restoration or explicit stop. The timeout only
+            // bounds the poll; it never permits an offline reconnect.
+            self.wait(poll_interval)?;
         }
     }
 }
@@ -215,6 +223,37 @@ mod tests {
         assert!(s.handover().unwrap());
         t.join().unwrap();
         assert!(!s.handover().unwrap());
+    }
+    #[test]
+    fn offline_poll_timeout_does_not_reopen_socket() {
+        let s = Arc::new(Signal::new().unwrap());
+        s.signal(2, 2);
+        s.signal(2, 0);
+        let phone = s.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            phone.signal(3, 1);
+        });
+        let now = Instant::now();
+        assert!(s.handover_with_poll(Duration::from_millis(5)).unwrap());
+        assert!(now.elapsed() >= Duration::from_millis(35));
+        t.join().unwrap();
+        assert!(!s.handover().unwrap());
+    }
+    #[test]
+    fn explicit_stop_cancels_wait_after_last_path_lost() {
+        let s = Arc::new(Signal::new().unwrap());
+        s.signal(2, 2);
+        s.signal(2, 0);
+        let phone = s.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            phone.signal(0, -1);
+        });
+        let now = Instant::now();
+        assert!(!s.handover().unwrap());
+        assert!(s.stopped() && now.elapsed() < Duration::from_secs(1));
+        t.join().unwrap();
     }
     #[test]
     fn validated_underlay_change_only_once() {
